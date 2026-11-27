@@ -1,4 +1,6 @@
-# ai-switch
+<p align="center">
+  <img src="docs/banner.png" alt="AI SWITCH: switch ComfyUI and llama.cpp on one GPU" width="100%">
+</p>
 
 Web UI, REST API and MCP server to switch the GPU services on the AI box (for example `ai-box.local`) between
 **ComfyUI** and **llama.cpp**. They share one GPU and 31 GB of RAM, so the default is "one at a time":
@@ -7,6 +9,23 @@ switching stops the other service first, then starts the wanted one and waits un
 - Web UI: `http://<server>:8765/` (asks for the token, stored in the browser's localStorage)
 - REST: `http://<server>:8765/api/...`
 - MCP: `http://<server>:8765/mcp` (streamable HTTP, stateless)
+
+## Screenshots
+
+![Dashboard with ComfyUI active](docs/screenshots/dashboard.png)
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/switching.png" alt="Switching to llama.cpp while waiting for it to be ready"><br><sub>Switching: the other service stops first, then the new one starts and the UI waits for its health check.</sub></td>
+    <td width="50%"><img src="docs/screenshots/logs.png" alt="Container logs in the web UI"><br><sub>Logs, memory use and per-service controls.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/mobile.png" alt="Mobile layout"><br><sub>Works on a phone.</sub></td>
+    <td width="50%"><img src="docs/screenshots/login.png" alt="Token prompt"><br><sub>Everything is behind a bearer token.</sub></td>
+  </tr>
+</table>
+
+<sub>Screenshots come from the built-in demo server (simulated containers), see <a href="#develop">Develop</a>.</sub>
 
 Everything except `/`, its static assets and `/healthz` needs `Authorization: Bearer <token>`.
 The token lives in `~/ai-switch/.env` on the server (`AI_SWITCH_TOKEN`, at least 16 characters; the service refuses to start without one).
@@ -70,7 +89,16 @@ pnpm install
 pnpm test        # vitest: unit + HTTP + MCP end-to-end (fake Docker socket)
 pnpm typecheck
 AI_SWITCH_TOKEN=dev-token-0123456789 AI_SWITCH_CONFIG=config/config.json pnpm dev
+pnpm demo        # same UI with simulated containers, no Docker needed (token demo-token-0123456789, port 8799)
 ```
+
+Logo (`docs/logo.svg`), banner, social preview and the screenshots above are generated from the demo server:
+
+```bash
+NODE_PATH=$(npm root -g) CHROMIUM_PATH=/usr/bin/chromium pnpm docs:assets   # needs Playwright and Chromium
+```
+
+`docs/social-preview.png` (1280x640) can be uploaded under the repo's Settings, Social preview.
 
 pnpm 12 needs `allowBuilds` (see `pnpm-workspace.yaml`) for esbuild.
 
