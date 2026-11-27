@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Switch</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1><span class="mark">&#10022;</span> AI SWITCH</h1>
+    <button id="logout" class="ghost" hidden>Sign out</button>
+  </header>
+
+  <main>
+    <section id="login" hidden>
+      <h2>Access token</h2>
+      <form id="login-form">
+        <input id="token" type="password" autocomplete="current-password" placeholder="Bearer token" required>
+        <button type="submit">Connect</button>
+      </form>
+      <p id="login-error" class="error"></p>
+    </section>
+
+    <section id="dash" hidden>
+      <p id="message" class="message" role="status"></p>
+
+      <h2>Mode</h2>
+      <div id="modes" class="modes"></div>
+
+      <h2>Services</h2>
+      <div id="containers" class="cards"></div>
+
+      <h2>Memory</h2>
+      <div id="memory" class="meters"></div>
+    </section>
+  </main>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

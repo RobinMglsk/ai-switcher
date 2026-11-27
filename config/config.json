@@ -1,0 +1,23 @@
+{
+  "containers": [
+    {
+      "name": "comfy",
+      "label": "ComfyUI",
+      "description": "Image, music and video generation",
+      "url": "http://localhost:8188",
+      "healthUrl": "http://127.0.0.1:8188/system_stats"
+    },
+    {
+      "name": "llama",
+      "label": "llama.cpp",
+      "description": "LLM server (OpenAI-compatible API)",
+      "url": "http://localhost:8080",
+      "healthUrl": "http://127.0.0.1:8080/health"
+    }
+  ],
+  "modes": {
+    "comfy": { "label": "ComfyUI", "start": ["comfy"], "stop": ["llama"] },
+    "llama": { "label": "llama.cpp", "start": ["llama"], "stop": ["comfy"] },
+    "off": { "label": "Everything off", "start": [], "stop": ["comfy", "llama"] }
+  }
+}

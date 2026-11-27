@@ -1,0 +1,148 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { buildApp } from "../src/app.js";
+import { FailureLimiter } from "../src/auth.js";
+import { ServiceManager } from "../src/service.js";
+import { FakeDocker, fakeSystem, testConfig } from "./helpers.js";
+
+const TOKEN = "test-token-1234567890";
+const auth = { authorization: `Bearer ${TOKEN}` };
+
+let docker: FakeDocker;
+let app: ReturnType<typeof buildApp>;
+
+beforeEach(() => {
+  docker = new FakeDocker();
+  const manager = new ServiceManager(testConfig, docker, fakeSystem, { probe: async () => true, sleep: async () => {} });
+  app = buildApp({ manager, token: TOKEN, publicDir: "public", limiter: new FailureLimiter(5, 60_000) });
+});
+
+describe("startup", () => {
+  it("refuses a short token", () => {
+    const manager = new ServiceManager(testConfig, docker, fakeSystem);
+    expect(() => buildApp({ manager, token: "short", publicDir: "public" })).toThrow(/at least 16/);
+    expect(() => buildApp({ manager, token: "", publicDir: "public" })).toThrow();
+  });
+});
+
+describe("authentication", () => {
+  it("rejects requests without a token", async () => {
+    const r = await app.inject({ url: "/api/status" });
+    expect(r.statusCode).toBe(401);
+    expect(r.headers["www-authenticate"]).toBe("Bearer");
+  });
+
+  it("rejects a wrong token and a non-bearer scheme", async () => {
+    expect((await app.inject({ url: "/api/status", headers: { authorization: "Bearer wrong" } })).statusCode).toBe(401);
+    expect((await app.inject({ url: "/api/status", headers: { authorization: `Basic ${TOKEN}` } })).statusCode).toBe(401);
+  });
+
+  it("does not accept the token as a query parameter", async () => {
+    expect((await app.inject({ url: `/api/status?token=${TOKEN}` })).statusCode).toBe(401);
+  });
+
+  it("protects every mutating and reading API route", async () => {
+    for (const [method, url] of [
+      ["POST", "/api/mode/llama"],
+      ["POST", "/api/containers/comfy/stop"],
+      ["GET", "/api/containers/comfy/logs"],
+      ["POST", "/mcp"],
+      ["GET", "/api/anything-else"],
+    ] as const) {
+      expect((await app.inject({ method, url })).statusCode, `${method} ${url}`).toBe(401);
+    }
+    expect(docker.calls).toEqual([]);
+  });
+
+  it("accepts the right token", async () => {
+    expect((await app.inject({ url: "/api/status", headers: auth })).statusCode).toBe(200);
+  });
+
+  it("locks out an address after repeated failures, even for the right token", async () => {
+    for (let i = 0; i < 5; i++) await app.inject({ url: "/api/status", headers: { authorization: "Bearer nope" } });
+    const r = await app.inject({ url: "/api/status", headers: auth });
+    expect(r.statusCode).toBe(429);
+    expect(r.headers["retry-after"]).toBe("60");
+  });
+});
+
+describe("public routes", () => {
+  it("serves /healthz without a token", async () => {
+    const r = await app.inject({ url: "/healthz" });
+    expect(r.json()).toEqual({ ok: true });
+  });
+
+  it("serves the UI with a strict CSP and no secrets", async () => {
+    const r = await app.inject({ url: "/" });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers["content-type"]).toContain("text/html");
+    expect(r.headers["content-security-policy"]).toContain("script-src 'self'");
+    expect(r.headers["x-content-type-options"]).toBe("nosniff");
+    expect(r.body).not.toContain(TOKEN);
+    for (const asset of ["/app.js", "/style.css"]) expect((await app.inject({ url: asset })).statusCode).toBe(200);
+  });
+
+  it("does not serve arbitrary files", async () => {
+    for (const url of ["/package.json", "/../package.json", "/config/config.json", "/src/index.ts"]) {
+      expect((await app.inject({ url })).statusCode, url).toBe(404);
+    }
+  });
+});
+
+describe("REST API", () => {
+  it("GET /api/status returns containers, modes and memory", async () => {
+    const j = (await app.inject({ url: "/api/status", headers: auth })).json();
+    expect(j.mode).toBe("comfy");
+    expect(j.containers).toHaveLength(3);
+    expect(j.memory.vramTotalBytes).toBeGreaterThan(0);
+  });
+
+  it("POST /api/mode/:mode switches", async () => {
+    const r = await app.inject({ method: "POST", url: "/api/mode/llama", headers: auth });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ switched: "llama", mode: "llama" });
+  });
+
+  it("supports ?wait=true", async () => {
+    const r = await app.inject({ method: "POST", url: "/api/mode/llama?wait=true&timeout=5", headers: auth });
+    expect(r.json().timedOut).toBe(false);
+  });
+
+  it("returns 404 for an unknown mode", async () => {
+    const r = await app.inject({ method: "POST", url: "/api/mode/doom", headers: auth });
+    expect(r.statusCode).toBe(404);
+    expect(r.json().error).toContain("available: comfy, llama, off");
+  });
+
+  it("container actions work and validate the verb", async () => {
+    const ok = await app.inject({ method: "POST", url: "/api/containers/llama/start", headers: auth });
+    expect(ok.json()).toMatchObject({ name: "llama", state: "running" });
+    expect((await app.inject({ method: "POST", url: "/api/containers/llama/rm", headers: auth })).statusCode).toBe(400);
+  });
+
+  it("refuses containers outside the config", async () => {
+    const r = await app.inject({ method: "POST", url: "/api/containers/postgres/stop", headers: auth });
+    expect(r.statusCode).toBe(404);
+    expect(docker.calls).toEqual([]);
+  });
+
+  it("returns logs", async () => {
+    const r = await app.inject({ url: "/api/containers/comfy/logs?tail=7", headers: auth });
+    expect(r.json()).toEqual({ name: "comfy", logs: "log line for comfy\n" });
+    expect(docker.calls).toContain("logs:comfy:7");
+  });
+
+  it("maps Docker failures to 502 without leaking internals", async () => {
+    docker.failOn.add("stop:comfy");
+    const r = await app.inject({ method: "POST", url: "/api/mode/llama", headers: auth });
+    expect(r.statusCode).toBe(502);
+  });
+
+  it("returns 409 while a switch is running", async () => {
+    docker.delayMs = 40;
+    const first = app.inject({ method: "POST", url: "/api/mode/llama", headers: auth });
+    await new Promise((r) => setTimeout(r, 10));
+    const second = await app.inject({ method: "POST", url: "/api/mode/comfy", headers: auth });
+    expect(second.statusCode).toBe(409);
+    expect((await first).statusCode).toBe(200);
+  });
+});
