@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="ai-switch logo">
+  <title>ai-switch</title>
+  <rect x="22" y="22" width="224" height="224" fill="#0d5f31"/>
+  <rect x="8" y="8" width="224" height="224" fill="#07090a" stroke="#39ff88" stroke-width="6"/>
+  <!-- inactive output: dashed route to a hollow terminal -->
+  <line x1="60" y1="120" x2="172" y2="167" stroke="#3a5546" stroke-width="6" stroke-dasharray="10 10"/>
+  <circle cx="192" cy="174" r="16" fill="none" stroke="#6f8a7a" stroke-width="6"/>
+  <!-- active output: the lever closes on a filled terminal -->
+  <line x1="60" y1="120" x2="178" y2="71" stroke="#39ff88" stroke-width="12" stroke-linecap="square"/>
+  <circle cx="192" cy="66" r="17" fill="#39ff88"/>
+  <!-- input -->
+  <circle cx="60" cy="120" r="15" fill="#39ff88"/>
+  <circle cx="60" cy="120" r="6" fill="#07090a"/>
+</svg>
