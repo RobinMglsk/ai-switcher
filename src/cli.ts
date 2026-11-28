@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Break-glass and maintenance commands, run inside the container:
 //   docker exec ai-switch node --disable-warning=ExperimentalWarning dist/cli.js <command>
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { AccountService, type RequestMeta } from "./auth/accounts.js";
@@ -14,6 +15,7 @@ import { SessionStore } from "./auth/sessions.js";
 import { OAuthStore } from "./auth/oauth.js";
 import { TokenStore } from "./auth/tokens.js";
 import { UserStore } from "./auth/users.js";
+import { createBackup } from "./backup.js";
 import { loadConfig } from "./config.js";
 
 const USAGE = `usage: node dist/cli.js <command>
@@ -26,6 +28,8 @@ const USAGE = `usage: node dist/cli.js <command>
   unlock <username>                      clear a temporary lock after too many failed sign-ins
   list-users                             show everybody and their role
   disable-legacy | enable-legacy         turn the old shared bearer token off or on
+  backup [--out <dir>]                   write auth.db, secret.key and the presets as one .tar.gz (default: <dataDir>/backups).
+                                         Keep it private: it holds the master key. Copy it off the machine with docker cp
   audit-verify [--head <hash>]           recompute the audit hash chain (and compare with a head hash you saved earlier)
 `;
 
@@ -68,6 +72,17 @@ export function run(argv: string[], configPath: string, out: (line: string) => v
         const result = audit.verify({ expectedHead: option(args, "--head") });
         out(result.ok ? `ok: ${result.count} events, head ${result.head ?? "(empty log)"}` : `FAILED at event ${result.problem?.id ?? "?"}: ${result.problem?.reason}`);
         return result.ok ? 0 : 1;
+      }
+      case "backup": {
+        const target = option(args, "--out") ?? join(dir, "backups");
+        const b = createBackup({ db, keyPath: join(dir, "secret.key"), presetsFile: config.models?.presets?.file });
+        mkdirSync(target, { recursive: true, mode: 0o700 });
+        const file = join(target, b.filename);
+        writeFileSync(file, b.data, { mode: 0o600, flag: "wx" });
+        chmodSync(file, 0o600);
+        audit.record({ actor: { kind: "cli", id: null, name: actorName }, action: "backup.create", target: b.filename, outcome: "allowed", detail: { via: "cli" } });
+        out(`backup written: ${file}\n${b.files.map((f) => `  ${f.name} (${f.bytes} bytes, sha256 ${f.sha256.slice(0, 12)}...)`).join("\n")}\nit holds the master key: store it as carefully as the key itself`);
+        return 0;
       }
       case "setup": {
         const r = service().createSetupInvite(me, meta);

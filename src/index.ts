@@ -52,5 +52,6 @@ if (config.auth?.tls) {
 }
 if (config.auth?.origin) allowedHosts = [new URL(config.auth.origin).hostname.replace(/^\[|\]$/g, ""), "localhost", "127.0.0.1", "::1", ...config.auth.allowedHosts];
 
-const app = buildApp({ manager, models, audit, accounts, token, publicDir, logger: true, tls, allowedHosts });
+const backup = accounts ? { db: accounts.db, keyPath: join(config.auth!.dataDir, "secret.key"), presetsFile: config.models?.presets?.file } : undefined;
+const app = buildApp({ manager, models, audit, accounts, backup, token, publicDir, logger: true, tls, allowedHosts });
 await app.listen({ port, host });

@@ -47,6 +47,11 @@ export function createUsers({ ctx }) {
         ...data.invites.map((i) => el("div", { class: "list-row" }, el("span", {}, el("strong", {}, i.username ?? "first admin"), ` · ${i.role} · ${i.purpose} · by ${i.createdBy} · expires ${fmtTime(i.expiresAt)}`),
           confirmButton({ label: "Cancel invite", confirmLabel: "Really?", onConfirm: act(async () => { await ctx.api(`/api/users/invites/${i.id}`, "DELETE"); await load(); }) })))));
     }
+    if (canManage) {
+      blocks.push(el("div", { class: "block" }, el("div", { class: "section-head" }, el("h2", {}, "Backup"), el("p", { class: "comment" }, "accounts database, master key and presets in one file")),
+        el("p", { class: "comment" }, "The file holds the master key, so keep it as private as the key itself. Restore needs all of it together."),
+        el("button", { type: "button", class: "btn", id: "backup-download", onclick: act(async () => { say(`downloaded ${await ctx.download("/api/backup")}`); }) }, "Download backup")));
+    }
     root.replaceChildren(...blocks);
   }
   return { show: load, hide() { shownLink = null; } };

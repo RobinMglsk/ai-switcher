@@ -16,6 +16,7 @@ export const PERMISSIONS = [
   "users.manage",
   "audit.read",
   "tokens.manage.all",
+  "backup.create",
   "account.self",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
@@ -29,7 +30,7 @@ export const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
 };
 
 /** Actions that need a fresh re-authentication of the person (sessions) or an explicit grant (tokens). */
-export const STEP_UP_PERMISSIONS: ReadonlySet<Permission> = new Set<Permission>(["models.delete", "presets.write", "users.manage"]);
+export const STEP_UP_PERMISSIONS: ReadonlySet<Permission> = new Set<Permission>(["models.delete", "presets.write", "users.manage", "backup.create"]);
 
 export const SCOPES = ["ai-switch:read", "ai-switch:operate", "ai-switch:delete"] as const;
 export type Scope = (typeof SCOPES)[number];

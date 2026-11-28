@@ -266,6 +266,8 @@ if (process.env.DEMO_AUTH === "1") {
   const invite = new InviteStore(db).create({ purpose: "setup", username: null, role: "admin", createdBy: "demo", ttlMs: 3600_000 });
   console.log(`setup link: ${origin}/invite/${invite.token}`);
 }
-const app = buildApp({ manager, models, token, publicDir: "public", logger: false, audit, accounts });
+const keyPath = join(dataDir, "secret.key");
+if (accounts) writeFileSync(keyPath, accounts.masterKey.toString("base64url") + "\n", { mode: 0o600 });
+const app = buildApp({ manager, models, token, publicDir: "public", logger: false, audit, accounts, backup: accounts ? { db: accounts.db, keyPath, presetsFile: presetFile } : undefined });
 await app.listen({ port, host: "127.0.0.1" });
 console.log(`demo server on http://127.0.0.1:${port}  token: ${token}`);
