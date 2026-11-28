@@ -43,6 +43,59 @@ export const MIGRATIONS: Migration[] = [
     CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;`,
   },
+  {
+    version: 3,
+    name: "users_sessions_invites",
+    sql: `CREATE TABLE users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      display_name TEXT,
+      role TEXT NOT NULL CHECK (role IN ('viewer', 'operator', 'admin')),
+      disabled INTEGER NOT NULL DEFAULT 0,
+      password_hash TEXT,
+      totp_secret_enc TEXT,
+      totp_last_step INTEGER NOT NULL DEFAULT 0,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      locked_until INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      last_login_at INTEGER
+    ) STRICT;
+    CREATE TABLE recovery_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL,
+      used_at INTEGER
+    ) STRICT;
+    CREATE INDEX recovery_user ON recovery_codes (user_id);
+    CREATE TABLE invites (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      token_hash TEXT NOT NULL UNIQUE,
+      purpose TEXT NOT NULL CHECK (purpose IN ('enroll', 'reset', 'setup')),
+      username TEXT,
+      role TEXT NOT NULL CHECK (role IN ('viewer', 'operator', 'admin')),
+      user_id INTEGER REFERENCES users (id) ON DELETE CASCADE,
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER,
+      pending_password_hash TEXT,
+      pending_totp_enc TEXT
+    ) STRICT;
+    CREATE TABLE sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL UNIQUE,
+      method TEXT NOT NULL CHECK (method IN ('password', 'passkey')),
+      created_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      step_up_until INTEGER NOT NULL DEFAULT 0,
+      ip TEXT,
+      user_agent TEXT,
+      revoked_at INTEGER
+    ) STRICT;
+    CREATE INDEX sessions_user ON sessions (user_id);`,
+  },
 ];
 
 export type Row = Record<string, unknown>;

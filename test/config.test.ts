@@ -64,11 +64,26 @@ describe("config", () => {
   describe("auth block", () => {
     it("is optional and defaults the data directory", () => {
       expect(parseConfig(testConfig).auth).toBeUndefined();
-      expect(parseConfig({ ...testConfig, auth: {} }).auth).toEqual({ dataDir: "/data" });
+      expect(parseConfig({ ...testConfig, auth: {} }).auth).toEqual({
+        dataDir: "/data", issuer: "AI Switch", legacyToken: "auto",
+        session: { idleMinutes: 480, absoluteDays: 7, stepUpMinutes: 10 },
+        lockout: { maxFailures: 5, baseSeconds: 30, maxMinutes: 15 },
+      });
       expect(parseConfig({ ...testConfig, auth: { dataDir: "/var/lib/ai-switch" } }).auth?.dataDir).toBe("/var/lib/ai-switch");
     });
     it("rejects a relative data directory", () => {
       expect(() => parseConfig({ ...testConfig, auth: { dataDir: "data" } })).toThrow(/absolute/);
+    });
+    it("normalises the origin and refuses anything that is not an http(s) origin", () => {
+      expect(parseConfig({ ...testConfig, auth: { origin: "https://ai-switch.home.arpa:8765/" } }).auth?.origin).toBe("https://ai-switch.home.arpa:8765");
+      expect(parseConfig({ ...testConfig, auth: { origin: "https://ai.test/some/path?x=1" } }).auth?.origin).toBe("https://ai.test");
+      for (const bad of ["ai.test", "ftp://ai.test", "javascript:alert(1)", ""]) expect(() => parseConfig({ ...testConfig, auth: { origin: bad } }), bad).toThrow();
+    });
+    it("bounds the session and lockout policy", () => {
+      for (const auth of [{ session: { idleMinutes: 1 } }, { session: { absoluteDays: 365 } }, { lockout: { maxFailures: 1 } }, { lockout: { maxFailures: 500 } }, { legacyToken: "maybe" }]) {
+        expect(() => parseConfig({ ...testConfig, auth }), JSON.stringify(auth)).toThrow();
+      }
+      expect(parseConfig({ ...testConfig, auth: { session: { idleMinutes: 60 }, legacyToken: "off" } }).auth).toMatchObject({ session: { idleMinutes: 60, absoluteDays: 7, stepUpMinutes: 10 }, legacyToken: "off" });
     });
   });
 });

@@ -2,7 +2,16 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { AccountService } from "./auth/accounts.js";
 import { AuditLog, csvHeader, csvRow, type AuditFilter, type AuditInput, type AuditOutcome } from "./auth/audit.js";
+import { cookieName } from "./auth/cookies.js";
+import type { ScryptParams } from "./auth/crypto.js";
+import type { AuthDb } from "./auth/db.js";
+import { InviteStore } from "./auth/invites.js";
+import { registerAccountRoutes, type AccountRoutesDeps } from "./auth/routes.js";
+import { SessionProvider } from "./auth/session-provider.js";
+import { DEFAULT_SESSION_POLICY, SessionStore, type SessionPolicy } from "./auth/sessions.js";
+import { DEFAULT_LOCKOUT, UserStore, type LockoutPolicy } from "./auth/users.js";
 import { FailureLimiter, MIN_TOKEN_LENGTH } from "./auth/legacy.js";
 import type { Permission } from "./auth/permissions.js";
 import { actorOf, can, needsStepUp, stepUpSatisfied } from "./auth/principal.js";
@@ -25,6 +34,23 @@ export interface AppOptions {
   providers?: AuthProvider[];
   /** The audit log. The /api/audit routes only exist when this is set */
   audit?: AuditLog;
+  /** Users, sessions, password + one-time code sign-in and enrollment. Without it only the shared token exists */
+  accounts?: AccountsSetup;
+}
+
+export interface AccountsSetup {
+  db: AuthDb;
+  masterKey: Buffer;
+  /** The public origin (https://host:port): used for links, the CSRF check and to decide on Secure cookies */
+  origin?: string;
+  secureCookies?: boolean;
+  issuer?: string;
+  session?: Partial<SessionPolicy>;
+  lockout?: Partial<LockoutPolicy>;
+  /** auto: the shared token stops working once the first administrator has enrolled. on / off: always / never */
+  legacyToken?: "auto" | "on" | "off";
+  scrypt?: ScryptParams;
+  now?: () => number;
 }
 
 const CSP =
@@ -106,6 +132,7 @@ export interface RouteInfo {
   url: string;
   permission?: Permission;
   public?: boolean;
+  optionalAuth?: boolean;
   authOnly?: boolean;
 }
 
@@ -122,7 +149,6 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   }
   const { manager, token } = opts;
   const limiter = opts.limiter ?? new FailureLimiter();
-  const auth = new AuthService({ providers: [...(opts.providers ?? []), new LegacyTokenProvider(token)], limiter });
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 1_000_000 });
 
   // Fail closed: a route under /api or /mcp that forgets to declare what it needs would be open to any valid credential.
@@ -130,11 +156,11 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   app.decorate("routeTable", routeTable);
   app.addHook("onRoute", (route) => {
     const url = route.url;
-    if (!(url.startsWith("/api/") || url === "/mcp")) return;
+    if (!(url.startsWith("/api/") || url.startsWith("/auth/") || url === "/mcp")) return;
     const c = route.config ?? {};
-    if (!(c.permission || c.public || c.authOnly)) throw new Error(`route ${String(route.method)} ${url} declares no permission`);
+    if (!(c.permission || c.public || c.optionalAuth || c.authOnly)) throw new Error(`route ${String(route.method)} ${url} declares no permission`);
     for (const method of ([] as string[]).concat(route.method as string | string[])) {
-      routeTable.push({ method, url, permission: c.permission, public: c.public, authOnly: c.authOnly });
+      routeTable.push({ method, url, permission: c.permission, public: c.public, optionalAuth: c.optionalAuth, authOnly: c.authOnly });
     }
   });
 
@@ -174,6 +200,37 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     record(input);
   };
 
+  // ---- accounts: users, sessions, invites; the session provider is tried before the legacy token
+  const acc = opts.accounts;
+  const providers: AuthProvider[] = [];
+  let legacyEnabled = (): boolean => true;
+  let accountRoutes: AccountRoutesDeps | undefined;
+  if (acc) {
+    const secure = acc.secureCookies ?? acc.origin?.startsWith("https:") ?? false;
+    const mode = acc.legacyToken ?? "auto";
+    legacyEnabled = () => (mode === "on" ? true : mode === "off" ? false : acc.db.getSetting("legacy_disabled") !== "1");
+    const users = new UserStore(acc.db, acc.now, { ...DEFAULT_LOCKOUT, ...acc.lockout });
+    const sessions = new SessionStore(acc.db, { ...DEFAULT_SESSION_POLICY, ...acc.session }, acc.now);
+    const invites = new InviteStore(acc.db, acc.now);
+    const origin = acc.origin?.replace(/\/+$/, "");
+    const expectedOrigins = (r: { protocol: string; host: string | undefined }) => (origin ? [origin] : r.host ? [`${r.protocol}://${r.host}`] : []);
+    const service = new AccountService({
+      db: acc.db, users, sessions, invites, masterKey: acc.masterKey, origin, issuer: acc.issuer, now: acc.now, scrypt: acc.scrypt,
+      audit: { record, throttled: recordThrottled },
+      onFirstAdmin: () => {
+        if (mode !== "auto") return;
+        acc.db.setSetting("legacy_disabled", "1");
+        record({ actor: { kind: "system", id: null, name: "ai-switch" }, action: "auth.legacy_token_disabled", outcome: "allowed", detail: { reason: "the first administrator enrolled" } });
+      },
+    });
+    const name = cookieName(secure);
+    providers.push(new SessionProvider(sessions, name, (r) => expectedOrigins(r)));
+    accountRoutes = {
+      service, users, sessions, invites, cookie: { name, secure }, limiter, expectedOrigins, meta: (req) => ({ ip: req.ip, userAgent: req.headers["user-agent"] ?? null, requestId: String(req.id) }), record, legacyEnabled,
+    };
+  }
+  const auth = new AuthService({ providers: [...providers, ...(opts.providers ?? []), new LegacyTokenProvider(token, legacyEnabled)], limiter });
+
   // ---- public: health + static UI (the UI holds no secrets; every action needs a credential)
   app.get("/healthz", async () => ({ ok: true }));
   for (const [route, { file, type, cache }] of Object.entries(STATIC)) {
@@ -184,15 +241,20 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     });
   }
 
-  // ---- everything under /api and /mcp needs a valid credential, and the permission its route declares
+  // the enrollment link opens the same single page; the page reads the token from the path
+  const indexHtml = readFileSync(join(opts.publicDir, "index.html"));
+  app.get("/invite/:token", async (_req, reply) => reply.header("content-security-policy", CSP).type("text/html; charset=utf-8").send(indexHtml));
+
+  // ---- everything under /api, /auth and /mcp needs a valid credential (unless public), and the permission its route declares
   app.addHook("onRequest", async (req: FastifyRequest, reply: FastifyReply) => {
     const path = req.url.split("?")[0]!;
-    if (!(path.startsWith("/api/") || path === "/mcp")) return;
+    if (!(path.startsWith("/api/") || path.startsWith("/auth/") || path === "/mcp")) return;
     const cfg = req.routeOptions.config ?? {};
     if (cfg.public) return;
 
-    const result = await auth.authenticate({ headers: req.headers, ip: req.ip, url: req.url });
+    const result = await auth.authenticate({ headers: req.headers, ip: req.ip, url: req.url, method: req.method, protocol: req.protocol, host: req.headers.host });
     if (!result.ok) {
+      if (cfg.optionalAuth && result.status === 401) return; // anonymous is fine here
       const action = result.status === 429 ? "auth.blocked" : "auth.failed";
       recordThrottled(`${req.ip}|${action}`, { actor: anonymous, ...meta(req), action, outcome: "denied", detail: { reason: result.reason, path: path } });
       for (const [k, v] of Object.entries(result.headers)) reply.header(k, v);
@@ -212,7 +274,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
         denied("permission", cfg.permission);
         return reply.code(403).send({ error: `permission denied: ${cfg.permission} is not allowed for this ${principal.kind === "session" ? "user" : "credential"}` });
       }
-      if (needsStepUp(cfg.permission) && !stepUpSatisfied(principal, Date.now())) {
+      if ((needsStepUp(cfg.permission) || cfg.stepUp) && !stepUpSatisfied(principal, Date.now())) {
         return reply.code(403).send({ error: "step_up_required" });
       }
     }
@@ -241,6 +303,8 @@ export function buildApp(opts: AppOptions): FastifyInstance {
       detail: { ...info.detail, status },
     });
   });
+
+  if (accountRoutes) registerAccountRoutes(app, accountRoutes);
 
   // ---- REST API
   app.get("/api/status", needs("status.read"), async () => manager.status());

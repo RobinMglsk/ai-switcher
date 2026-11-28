@@ -17,8 +17,12 @@ declare module "fastify" {
     permission?: Permission;
     /** Needs a valid credential but no particular permission (the MCP endpoint checks permissions per tool) */
     authOnly?: boolean;
+    /** Needs a freshly re-authenticated session, even though the permission itself does not say so */
+    stepUp?: boolean;
     /** Reachable without credentials (sign-in, OAuth metadata, ...) */
     public?: boolean;
+    /** Public, but a valid credential is recognised when present (for "who am I" style routes) */
+    optionalAuth?: boolean;
     /** Only a signed-in browser session may call this, not a token */
     sessionOnly?: boolean;
     /** Only a bearer credential may call this, not a cookie session */
@@ -36,10 +40,16 @@ export interface AuthRequest {
   headers: IncomingHttpHeaders;
   ip: string;
   url: string;
+  method: string;
+  protocol: string;
+  host: string | undefined;
 }
 
-/** A provider returns a principal, `null` when the credential is not its kind, or `{ invalid }` when it is its kind but wrong. */
-export type ProviderOutcome = { principal: Principal } | { invalid: string } | null;
+/**
+ * A provider returns a principal, `null` when the credential is not its kind, `{ invalid }` when it is its kind but wrong
+ * (counts against the address), or `{ forbidden }` when it is valid but must not be used this way (a cross-site request).
+ */
+export type ProviderOutcome = { principal: Principal } | { invalid: string } | { forbidden: string } | null;
 
 export interface AuthProvider {
   readonly name: string;
@@ -48,14 +58,19 @@ export interface AuthProvider {
 
 export type AuthResult =
   | { ok: true; principal: Principal }
-  | { ok: false; status: 401 | 429; error: string; reason: string; headers: Record<string, string> };
+  | { ok: false; status: 401 | 403 | 429; error: string; reason: string; headers: Record<string, string> };
 
 /** The original shared bearer token. It maps to an admin until the accounts system takes over. */
 export class LegacyTokenProvider implements AuthProvider {
   readonly name = "legacy";
-  constructor(private readonly token: string) {}
+  constructor(
+    private readonly token: string,
+    /** Switched off once real accounts exist */
+    private readonly enabled: () => boolean = () => true,
+  ) {}
 
   authenticate(req: AuthRequest): ProviderOutcome {
+    if (!this.enabled()) return null;
     const provided = bearerFrom(req.headers.authorization);
     if (provided === null || !tokenMatches(provided, this.token)) return null;
     return { principal: { kind: "legacy", userId: null, name: "legacy-token", role: "admin", scopes: null } };
@@ -87,11 +102,13 @@ export class AuthService {
         this.limiter.reset(req.ip);
         return { ok: true, principal: out.principal };
       }
+      if ("forbidden" in out) return { ok: false, status: 403, error: `request refused (${out.forbidden})`, reason: out.forbidden, headers: {} };
       this.limiter.fail(req.ip);
       return { ok: false, status: 401, error: "invalid or missing bearer token", reason: out.invalid, headers: { "www-authenticate": "Bearer" } };
     }
-    this.limiter.fail(req.ip);
+    // Presenting a wrong credential counts against the address; presenting none (an expired cookie, a first visit) does not.
     const presented = bearerFrom(req.headers.authorization) !== null;
+    if (presented) this.limiter.fail(req.ip);
     return {
       ok: false,
       status: 401,

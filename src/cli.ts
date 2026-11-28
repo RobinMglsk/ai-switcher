@@ -1,13 +1,30 @@
 #!/usr/bin/env node
-// Break-glass and maintenance commands, run inside the container: docker exec ai-switch node dist/cli.js <command>
+// Break-glass and maintenance commands, run inside the container:
+//   docker exec ai-switch node --disable-warning=ExperimentalWarning dist/cli.js <command>
+import { userInfo } from "node:os";
 import { join } from "node:path";
+import { AccountService, type RequestMeta } from "./auth/accounts.js";
 import { AuditLog } from "./auth/audit.js";
+import { loadOrCreateMasterKey } from "./auth/crypto.js";
 import { AuthDb } from "./auth/db.js";
+import { InviteStore } from "./auth/invites.js";
+import { isRole, ROLES } from "./auth/permissions.js";
+import type { Principal } from "./auth/principal.js";
+import { SessionStore } from "./auth/sessions.js";
+import { UserStore } from "./auth/users.js";
 import { loadConfig } from "./config.js";
 
 const USAGE = `usage: node dist/cli.js <command>
 
-  audit-verify [--head <hash>]   recompute the audit hash chain (and compare with a head hash you saved earlier)
+  setup                                  print a one-hour link for creating the first administrator
+  invite --username <name> --role <viewer|operator|admin>
+                                         print an enrollment link (valid 24 hours)
+  reset-user <username>                  wipe a person's password, one-time codes and sessions, print a fresh enrollment link
+                                         (works for the last administrator too: this is the way back in)
+  unlock <username>                      clear a temporary lock after too many failed sign-ins
+  list-users                             show everybody and their role
+  disable-legacy | enable-legacy         turn the old shared bearer token off or on
+  audit-verify [--head <hash>]           recompute the audit hash chain (and compare with a head hash you saved earlier)
 `;
 
 function option(args: string[], name: string): string | undefined {
@@ -23,16 +40,81 @@ export function run(argv: string[], configPath: string, out: (line: string) => v
   }
   const config = loadConfig(configPath);
   if (!config.auth) {
-    out("error: the config has no \"auth\" block, so there is no accounts database");
+    out('error: the config has no "auth" block, so there is no accounts database');
     return 2;
   }
-  const db = AuthDb.open(join(config.auth.dataDir, "auth.db"));
+  const dir = config.auth.dataDir;
+  const db = AuthDb.open(join(dir, "auth.db"));
   try {
     const audit = new AuditLog(db);
-    if (command === "audit-verify") {
-      const result = audit.verify({ expectedHead: option(args, "--head") });
-      out(result.ok ? `ok: ${result.count} events, head ${result.head ?? "(empty log)"}` : `FAILED at event ${result.problem?.id ?? "?"}: ${result.problem?.reason}`);
-      return result.ok ? 0 : 1;
+    const actorName = `cli:${userInfo().username}`;
+    const me: Principal = { kind: "cli", userId: null, name: actorName, role: "admin", scopes: null };
+    const meta: RequestMeta = { ip: null, userAgent: "cli", requestId: null };
+    const users = new UserStore(db);
+    const sessions = new SessionStore(db);
+    const invites = new InviteStore(db);
+    // the master key is only created when a command really needs it, so read-only commands leave no trace
+    const service = () =>
+      new AccountService({
+        db, users, sessions, invites, masterKey: loadOrCreateMasterKey(join(dir, "secret.key")), origin: config.auth!.origin, issuer: config.auth!.issuer,
+        audit: { record: (e) => { audit.record(e); }, throttled: (_k, e) => { audit.record(e); } },
+      });
+    const link = (l: string) => (config.auth!.origin ? l : `${l}   (no "origin" in the config: put it after your site's address)`);
+
+    switch (command) {
+      case "audit-verify": {
+        const result = audit.verify({ expectedHead: option(args, "--head") });
+        out(result.ok ? `ok: ${result.count} events, head ${result.head ?? "(empty log)"}` : `FAILED at event ${result.problem?.id ?? "?"}: ${result.problem?.reason}`);
+        return result.ok ? 0 : 1;
+      }
+      case "setup": {
+        const r = service().createSetupInvite(me, meta);
+        out(`open this link in a browser within an hour to create the first administrator:\n${link(r.link)}`);
+        return 0;
+      }
+      case "invite": {
+        const username = option(args, "--username");
+        const role = option(args, "--role") ?? "viewer";
+        if (!username || !isRole(role)) {
+          out(`error: --username and --role (${ROLES.join(", ")}) are required`);
+          return 1;
+        }
+        out(link(service().createInvite(me, { username, role }, meta).link));
+        return 0;
+      }
+      case "reset-user": {
+        const name = args[0];
+        const row = name ? users.rowByUsername(name) : undefined;
+        if (!row) {
+          out(`error: no such user${name ? ` "${name}"` : ""}`);
+          return 1;
+        }
+        out(`${row.username} was signed out everywhere and must enroll again:\n${link(service().resetUser(me, row.id, meta).link)}`);
+        return 0;
+      }
+      case "unlock": {
+        const name = args[0];
+        if (!name || !users.rowByUsername(name)) {
+          out(`error: no such user${name ? ` "${name}"` : ""}`);
+          return 1;
+        }
+        service().unlock(me, name, meta);
+        out(`${name} can sign in again`);
+        return 0;
+      }
+      case "list-users": {
+        for (const u of users.list()) out(`${u.username.padEnd(20)} ${u.role.padEnd(9)} ${u.disabled ? "disabled" : "active"}${u.hasPassword && u.hasTotp ? "" : "  (not enrolled)"}`);
+        if (users.count() === 0) out("(no users yet: run setup)");
+        return 0;
+      }
+      case "disable-legacy":
+      case "enable-legacy": {
+        const off = command === "disable-legacy";
+        db.setSetting("legacy_disabled", off ? "1" : "0");
+        audit.record({ actor: { kind: "cli", id: null, name: actorName }, action: off ? "auth.legacy_token_disabled" : "auth.legacy_token_enabled", outcome: "allowed", detail: { via: "cli" } });
+        out(off ? "the shared bearer token no longer works" : `the shared bearer token works again (unless the config says legacyToken: "off")`);
+        return 0;
+      }
     }
     out(`unknown command "${command}"\n${USAGE}`);
     return 1;
@@ -42,5 +124,10 @@ export function run(argv: string[], configPath: string, out: (line: string) => v
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  process.exitCode = run(process.argv.slice(2), process.env.AI_SWITCH_CONFIG ?? "config/config.json", (l) => console.log(l));
+  try {
+    process.exitCode = run(process.argv.slice(2), process.env.AI_SWITCH_CONFIG ?? "config/config.json", (l) => console.log(l));
+  } catch (e) {
+    console.error(`error: ${e instanceof Error ? e.message : String(e)}`);
+    process.exitCode = 1;
+  }
 }

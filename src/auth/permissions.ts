@@ -12,6 +12,7 @@ export const PERMISSIONS = [
   "models.download",
   "presets.write",
   "models.delete",
+  "users.read",
   "users.manage",
   "audit.read",
   "tokens.manage.all",

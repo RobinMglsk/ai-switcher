@@ -60,6 +60,31 @@ const modelsSchema = z.object({
 const authSchema = z.object({
   /** Where the accounts database and the master key live (a persistent volume) */
   dataDir: absolute.default("/data"),
+  /** The public origin people use, for example https://ai-switch.home.arpa:8765. Used for enrollment links, the cross-site check and Secure cookies */
+  origin: z
+    .string()
+    .url()
+    .transform((o) => new URL(o).origin)
+    .refine((o) => o.startsWith("https://") || o.startsWith("http://"), "must be an http(s) origin")
+    .optional(),
+  /** Shown in authenticator apps next to the account name */
+  issuer: z.string().min(1).max(40).default("AI Switch"),
+  session: z
+    .object({
+      idleMinutes: z.number().int().min(5).max(24 * 60).default(8 * 60),
+      absoluteDays: z.number().int().min(1).max(90).default(7),
+      stepUpMinutes: z.number().int().min(1).max(60).default(10),
+    })
+    .default({ idleMinutes: 8 * 60, absoluteDays: 7, stepUpMinutes: 10 }),
+  lockout: z
+    .object({
+      maxFailures: z.number().int().min(3).max(20).default(5),
+      baseSeconds: z.number().int().min(5).max(3600).default(30),
+      maxMinutes: z.number().int().min(1).max(24 * 60).default(15),
+    })
+    .default({ maxFailures: 5, baseSeconds: 30, maxMinutes: 15 }),
+  /** auto: the shared token stops working once the first administrator has enrolled. on / off: keep it / never allow it */
+  legacyToken: z.enum(["auto", "on", "off"]).default("auto"),
 });
 
 export const configSchema = z

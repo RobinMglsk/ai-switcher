@@ -1,9 +1,12 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const randomToken = (bytes = 32): string => randomBytes(bytes).toString("base64url");
 export const sha256Hex = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
+
+/** Keyed hash for low-entropy-but-single-use values (recovery codes): useless without the master key. */
+export const hmacHex = (key: Buffer, value: string): string => createHmac("sha256", key).update(value).digest("hex");
 
 /** Constant-time string comparison (both sides are hashed first, so length does not leak). */
 export function safeEqual(a: string, b: string): boolean {
@@ -67,10 +70,18 @@ export async function verifyPassword(password: string, stored: string): Promise<
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
-let dummy: Promise<string> | undefined;
-/** Spends the time of a real verification, so an unknown user cannot be told apart from a wrong password by timing. */
+const dummies = new Map<string, Promise<string>>();
+/**
+ * Spends the time of a real verification, so an unknown user cannot be told apart from a wrong password by timing.
+ * The dummy hash uses the same cost parameters as real ones, so it is cached per parameter set.
+ */
 export async function dummyVerify(password: string, params: ScryptParams = DEFAULT_SCRYPT): Promise<void> {
-  dummy ??= hashPassword("never-matches-" + randomToken(8), params);
+  const key = `${params.N}:${params.r}:${params.p}`;
+  let dummy = dummies.get(key);
+  if (!dummy) {
+    dummy = hashPassword("never-matches-" + randomToken(8), params);
+    dummies.set(key, dummy);
+  }
   await verifyPassword(password, await dummy);
 }
 

@@ -21,7 +21,7 @@ describe("role table", () => {
   });
 
   it("keeps the dangerous permissions away from viewers and operators", () => {
-    for (const perm of ["models.delete", "users.manage", "audit.read", "tokens.manage.all"] as const) {
+    for (const perm of ["models.delete", "users.read", "users.manage", "audit.read", "tokens.manage.all"] as const) {
       expect(ROLE_PERMISSIONS.viewer.has(perm), `viewer ${perm}`).toBe(false);
       expect(ROLE_PERMISSIONS.operator.has(perm), `operator ${perm}`).toBe(false);
     }
@@ -67,7 +67,7 @@ describe("effective permissions", () => {
     expect(can(p({ kind: "pat", role: "admin", scopes: ["ai-switch:operate"] }), "models.delete")).toBe(false);
     expect(can(p({ kind: "pat", role: "admin", scopes: ["ai-switch:delete"] }), "models.delete")).toBe(true);
     for (const s of SCOPES) {
-      for (const perm of SCOPE_PERMISSIONS[s]) expect(["users.manage", "audit.read", "tokens.manage.all", "account.self"]).not.toContain(perm);
+      for (const perm of SCOPE_PERMISSIONS[s]) expect(["users.read", "users.manage", "audit.read", "tokens.manage.all", "account.self"]).not.toContain(perm);
     }
   });
 

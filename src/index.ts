@@ -1,6 +1,7 @@
 import { join } from "node:path";
-import { buildApp } from "./app.js";
+import { buildApp, type AccountsSetup } from "./app.js";
 import { AuditLog } from "./auth/audit.js";
+import { loadOrCreateMasterKey } from "./auth/crypto.js";
 import { AuthDb } from "./auth/db.js";
 import { loadConfig } from "./config.js";
 import { SocketDockerClient } from "./docker.js";
@@ -19,11 +20,23 @@ const manager = new ServiceManager(config, new SocketDockerClient(process.env.DO
 const models = config.models ? new ModelService({ config: config.models, manager }) : undefined;
 
 let audit: AuditLog | undefined;
+let accounts: AccountsSetup | undefined;
 if (config.auth) {
-  process.umask(0o077); // the database and its WAL files are private to the service user
-  audit = new AuditLog(AuthDb.open(join(config.auth.dataDir, "auth.db")));
+  const a = config.auth;
+  process.umask(0o077); // the database, its WAL files and the master key are private to the service user
+  const db = AuthDb.open(join(a.dataDir, "auth.db"));
+  audit = new AuditLog(db);
   audit.record({ actor: { kind: "system", id: null, name: "ai-switch" }, action: "system.start", outcome: "allowed", detail: { node: process.version } });
+  accounts = {
+    db,
+    masterKey: loadOrCreateMasterKey(join(a.dataDir, "secret.key")),
+    origin: a.origin,
+    issuer: a.issuer,
+    session: { idleMs: a.session.idleMinutes * 60_000, absoluteMs: a.session.absoluteDays * 24 * 3600_000, stepUpMs: a.session.stepUpMinutes * 60_000 },
+    lockout: { maxFailures: a.lockout.maxFailures, baseSeconds: a.lockout.baseSeconds, maxSeconds: a.lockout.maxMinutes * 60 },
+    legacyToken: a.legacyToken,
+  };
 }
 
-const app = buildApp({ manager, models, audit, token, publicDir, logger: true });
+const app = buildApp({ manager, models, audit, accounts, token, publicDir, logger: true });
 await app.listen({ port, host });
