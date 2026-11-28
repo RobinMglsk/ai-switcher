@@ -129,6 +129,15 @@ docker exec ai-switch node --disable-warning=ExperimentalWarning dist/cli.js <co
 | `list-users` | everybody and their role |
 | `disable-legacy` / `enable-legacy` | turn the old shared token off or on |
 | `audit-verify [--head <hash>]` | recompute the audit chain |
+| `backup [--out <dir>]` | write `auth.db`, `secret.key` and the presets as one `.tar.gz` (default `<dataDir>/backups`) |
+
+### Backup and restore
+
+`auth.db` and `secret.key` belong together: without the key the one-time-code secrets in the database cannot be read. Both come from one archive, made in one moment. The database is copied with SQLite's `VACUUM INTO` (one consistent snapshot, safe while the service runs in WAL mode; the copy is integrity-checked), never by copying the file. The archive also holds `models.ini` (when presets are configured) and a `MANIFEST.json` with SHA-256 sums.
+
+Make one with the **Download backup** button on the Users page (admins, needs a fresh sign-in; API tokens and MCP cannot) or `GET /api/backup`, or on the server with `docker exec ai-switch node --disable-warning=ExperimentalWarning dist/cli.js backup` and `docker cp`. Every backup is written to the audit log. The archive holds the master key, so store it as carefully as the key.
+
+To restore: stop ai-switch, extract the archive, put `auth.db` and `secret.key` in `dataDir`, delete any `auth.db-wal` and `auth.db-shm` next to the old file, copy `models.ini` back, start ai-switch, then run `audit-verify`.
 
 ### Upgrading from the shared token
 

@@ -157,6 +157,24 @@ try {
   await shot(page, "e5-users");
   await axe(page, "users");
 
+  // E5b: the backup download (step-up if the sign-in is not fresh) gives a tar.gz with the database and the key
+  await sleep(4500); // let the demo's 4 second step-up window lapse so the dialog is exercised
+  const downloading = page.waitForEvent("download", { timeout: 15000 }).catch(() => null);
+  await page.click("#backup-download");
+  const asked = await page.waitForSelector("dialog[open] #stepup-passkey", { timeout: 5000 }).then(() => true, () => false);
+  rec("E5b backup asks for a fresh sign-in first", asked);
+  if (asked) await page.click("#stepup-passkey");
+  else await page.screenshot({ path: join(SHOTS, "e5b-nodialog.png") });
+  const dl = await downloading;
+  rec("E5b backup downloads as a tar.gz", !!dl && /^ai-switch-backup-\d{8}T\d{6}Z\.tar\.gz$/.test(dl.suggestedFilename()), dl?.suggestedFilename());
+  if (dl) {
+    const tmp = join(SHOTS, "backup.tar.gz");
+    await dl.saveAs(tmp);
+    const { execFileSync } = await import("node:child_process");
+    const names = execFileSync("tar", ["-tzf", tmp]).toString().split("\n").filter(Boolean);
+    rec("E5b archive holds auth.db, secret.key and MANIFEST.json", ["auth.db", "secret.key", "MANIFEST.json"].every((n) => names.includes(n)), names.join(","));
+  }
+
   const B = await newUser();
   await B.page.goto(inviteLink);
   await B.page.waitForSelector("#enroll-password-form");
@@ -183,6 +201,8 @@ try {
   await shot(B.page, "e5-viewer-dashboard");
   const direct = await B.page.evaluate(() => fetch("/api/users").then((r) => r.status));
   rec("E5 viewer is refused the users API", direct === 403, String(direct));
+  const bk = await B.page.evaluate(() => fetch("/api/backup").then((r) => r.status));
+  rec("E5b viewer is refused the backup", bk === 403, String(bk));
 
   // ---- E6: step-up dialog before a sensitive action, API token created in the UI
   await page.click("#tab-account");

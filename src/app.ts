@@ -3,6 +3,7 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { AccountService } from "./auth/accounts.js";
+import { createBackup, type BackupSources } from "./backup.js";
 import { AuditLog, csvHeader, csvRow, type AuditFilter, type AuditInput, type AuditOutcome } from "./auth/audit.js";
 import { cookieName } from "./auth/cookies.js";
 import type { ScryptParams } from "./auth/crypto.js";
@@ -40,6 +41,8 @@ export interface AppOptions {
   audit?: AuditLog;
   /** Users, sessions, password + one-time code sign-in and enrollment. Without it only the shared token exists */
   accounts?: AccountsSetup;
+  /** Where the backup comes from. The /api/backup route only exists when this is set */
+  backup?: BackupSources;
   /** Serve https. The key and certificate are read by the caller */
   tls?: { key: Buffer; cert: Buffer };
   /** Host names (without port) the service answers to; any other Host header gets 421 (DNS rebinding). Unset: no check */
@@ -464,6 +467,15 @@ export function buildApp(opts: AppOptions): FastifyInstance {
         return reply.header("content-disposition", `attachment; filename="ai-switch-audit-${stamp}.json"`).type("application/json").send(JSON.stringify({ exportedAt: new Date().toISOString(), head: audit.head(), events }, null, 1));
       },
     );
+  }
+
+  // ---- backup (administrators, fresh sign-in; never offered to tokens or MCP because the archive holds the master key)
+  if (opts.backup) {
+    const sources = opts.backup;
+    app.get("/api/backup", needs("backup.create", () => ({ action: "backup.create" })), async (_req, reply) => {
+      const b = createBackup(sources);
+      return reply.header("content-disposition", `attachment; filename="${b.filename}"`).header("cache-control", "no-store").type("application/gzip").send(b.data);
+    });
   }
 
   // ---- MCP (streamable HTTP, stateless)
