@@ -3,7 +3,7 @@
 - Date: 2026-11-28
 - Ticket: IMP
 - Mode: interactive
-- Status: in progress (steps 1-5 built: permissions, audit log, users, passkeys, API tokens; OAuth, UI, TLS, docs still to do)
+- Status: implemented (steps 1-9 built and tested; step 10, the server rollout, waits for your go)
 
 ## Summary
 Replace the single shared bearer token with real accounts. Users sign in with a **passkey**, or with **password + TOTP** (both always required, never one alone). Every action is checked against a role, dangerous actions need a fresh re-authentication (step-up), every action lands in a tamper-evident **audit log**, and the MCP endpoint becomes a standard **OAuth 2.1 protected resource** (so Claude Code and other MCP clients log in as a person). Scoped **API tokens** cover curl and scripts. The service serves **HTTPS** with a private CA, which passkeys require. All built in this repo, no external identity provider.
@@ -11,13 +11,13 @@ Replace the single shared bearer token with real accounts. Users sign in with a 
 ## Assumptions
 You answered "build it ourselves", "HTTPS on the LAN with a self-signed cert", "passkeys and OTP", "OTP always with a password" and "OAuth for MCP". The rest are my defaults, please correct any:
 
-1. **Hostname `ai-switch.home.arpa`** (reserved for home networks), resolved by a local DNS record on your UniFi gateway (the box already uses it, `192.0.2.1`, as its DNS server). The box is on Wi-Fi with a DHCP address, so it needs a **fixed IP** (UniFi: Client, Fixed IP Address) before the record is created, and Ethernet would be better. A passkey is bound to this name: **changing it later invalidates every passkey**. A bare IP cannot work for passkeys at all.
-2. **Private CA, not a bare self-signed leaf.** A small script makes a CA and a server cert (SAN: the hostname, `ai`, `192.0.2.10`); you install `ca.crt` once per device. MCP clients need it too (`NODE_EXTRA_CA_CERTS`), curl needs `--cacert`.
-3. **Three fixed roles** (`viewer`, `operator`, `admin`) with per-action permissions, no per-service limits. Users are created by admin invite links.
-4. **Audit log is local**: append-only SQLite table, hash-chained, UI page, JSON/CSV export, kept forever. No alerts or external shipping in this version.
-5. **OAuth for MCP** is the standard flow (authorization code + PKCE S256, dynamic client registration, tokens bound to this server), approved on a consent screen with step-up. Scoped API tokens stay for scripts.
-6. **Migration:** the legacy shared token keeps working as an admin until the first admin has finished enrolling, then it is disabled automatically. A break-glass CLI inside the container recovers a lockout.
-7. **Storage:** SQLite via Node's built-in `node:sqlite` (no native dependency) in `/data`, behind a thin repository layer so it can be swapped for `better-sqlite3`.
+1. [x] **Hostname `ai-switch.home.arpa`** (reserved for home networks), resolved by a local DNS record on your UniFi gateway (the box already uses it, `192.0.2.1`, as its DNS server). The box is on Wi-Fi with a DHCP address, so it needs a **fixed IP** (UniFi: Client, Fixed IP Address) before the record is created, and Ethernet would be better. A passkey is bound to this name: **changing it later invalidates every passkey**. A bare IP cannot work for passkeys at all.
+2. [x] **Private CA, not a bare self-signed leaf.** A small script makes a CA and a server cert (SAN: the hostname, `ai`, `192.0.2.10`); you install `ca.crt` once per device. MCP clients need it too (`NODE_EXTRA_CA_CERTS`), curl needs `--cacert`.
+3. [x] **Three fixed roles** (`viewer`, `operator`, `admin`) with per-action permissions, no per-service limits. Users are created by admin invite links.
+4. [x] **Audit log is local**: append-only SQLite table, hash-chained, UI page, JSON/CSV export, kept forever. No alerts or external shipping in this version.
+5. [x] **OAuth for MCP** is the standard flow (authorization code + PKCE S256, dynamic client registration, tokens bound to this server), approved on a consent screen with step-up. Scoped API tokens stay for scripts.
+6. [x] **Migration:** the legacy shared token keeps working as an admin until the first admin has finished enrolling, then it is disabled automatically. A break-glass CLI inside the container recovers a lockout.
+7. [x] **Storage:** SQLite via Node's built-in `node:sqlite` (no native dependency) in `/data`, behind a thin repository layer so it can be swapped for `better-sqlite3`.
 8. If the `auth` config block is absent, the service behaves exactly as today (existing tests and deployments keep working).
 
 ## Out of scope
@@ -65,7 +65,7 @@ Per-service or per-model permissions, email, SMS, social login, external OIDC lo
 **Config** (`config.json`): `auth: { origin, rpId, rpName, dataDir, session: { idleMinutes, absoluteDays, stepUpMinutes }, tls: { cert, key }, legacyToken: "admin" | "off" }`, optional as a whole.
 
 ## Steps
-0. **Prerequisite:** merge PR #3 (models). This touches the same files.
+0. [ ] **Prerequisite (not met, see Deviations):** merge PR #3 (models). This touches the same files.
 1. **Foundation, no behavior change:** `src/auth/{db,crypto,permissions,principal}.ts`, `auth` schema in `src/config.ts`, `authenticate()` wired into `src/app.ts` with the legacy token mapped to an admin principal, a permission on every existing route and MCP tool (`src/mcp.ts`). Existing 189 tests stay green.
 2. **Audit log:** `src/auth/audit.ts`, hash chain, hooks on every mutating route and denial, `GET /api/audit` (+ export, verify), CLI `audit-verify`.
 3. **Users, invites, sessions, password + TOTP:** `users.ts`, `totp.ts`, `sessions.ts`, auth routes, lockout, step-up, CSRF origin check, recovery codes, CLI `setup|invite|reset-user`.
@@ -73,9 +73,9 @@ Per-service or per-model permissions, email, SMS, social login, external OIDC lo
 5. **API tokens:** `tokens.ts`, routes, scopes, `Authorization: Bearer aisw_...` on `/api` and `/mcp`.
 6. **OAuth for MCP:** `oauth.ts`, metadata, register, authorize, consent, token, revoke, `WWW-Authenticate` on `/mcp`, scope-to-permission mapping.
 7. **UI:** login, user menu, Account, Users, Audit, consent and step-up modal in `public/`, `webauthn.js`; remove the token paste login (keep a legacy field only while `legacyToken` is on).
-8. **TLS and deploy:** `scripts/make-ca.sh`, HTTPS in `src/index.ts`, host allow-list and HSTS, `scripts/deploy.sh` (mount `data/tls`, https health check), `Dockerfile` health check and `dist/cli.js`.
-9. **Docs:** README (auth, HTTPS and CA install per device, DNS record, CLI, OAuth with `claude mcp add`), screenshots from the demo server (`scripts/demo.ts` gets a demo user and a virtual passkey path), update the `ai-switch` skill to use a scoped API token and `--cacert`.
-10. **Server rollout** (needs your go): give the box a fixed IP in UniFi, add the local DNS record (Settings, Policy Table or Routing, DNS) and check it resolves on every device (secure-DNS and Private Relay can bypass it), create CA and cert on the server, install `ca.crt` on your devices, add the `auth` block to the server `config.json`, deploy, run `setup`, enroll your admin passkey (and a second device), create a scoped token for me, register MCP through OAuth, confirm, then let the legacy token switch itself off.
+8. [x] **TLS and deploy:** `scripts/make-ca.sh`, HTTPS in `src/index.ts`, host allow-list and HSTS, `scripts/deploy.sh` (mount `data/tls`, https health check), `Dockerfile` health check and `dist/cli.js`.
+9. [x] **Docs:** README (auth, HTTPS and CA install per device, DNS record, CLI, OAuth with `claude mcp add`), screenshots from the demo server (`scripts/demo.ts` gets a demo user and a virtual passkey path), update the `ai-switch` skill to use a scoped API token and `--cacert`.
+10. [ ] **Server rollout** (needs your go): give the box a fixed IP in UniFi, add the local DNS record (Settings, Policy Table or Routing, DNS) and check it resolves on every device (secure-DNS and Private Relay can bypass it), create CA and cert on the server, install `ca.crt` on your devices, add the `auth` block to the server `config.json`, deploy, run `setup`, enroll your admin passkey (and a second device), create a scoped token for me, register MCP through OAuth, confirm, then let the legacy token switch itself off.
 
 ## Testing
 Project tooling is vitest plus Playwright (Chromium with a virtual authenticator over CDP).
@@ -95,3 +95,24 @@ Project tooling is vitest plus Playwright (Chromium with a virtual authenticator
 - **The audit chain is tamper-evident, not tamper-proof** (see Approach).
 - **Breaking change:** port 8765 becomes HTTPS, so every existing `http://` use (skills, curl, the MCP registration, bookmarks) must be updated in step 10.
 - **Size:** this is several PRs. I suggest steps 1-2 together, then 3, 4, 5, 6, 7, 8-9, so each stays reviewable and shippable.
+
+## Deviations
+- **Step 0 (merge PR #3 first) was not waited for.** The work is stacked on the models branch (PR #4 targets it); retarget to `main` when #3 merges.
+- **Added `users.read`** (list people) next to `users.manage`, and route options `optionalAuth`, `stepUp`, `sessionOnly`, `bearerOnly` beside `permission`/`public`/`authOnly`. The fail-closed route guard covers `/api`, `/auth`, `/oauth`, `/.well-known` and `/mcp`.
+- **`legacyToken` is `auto | on | off`** (auto: off once the first admin enrolled). A password account can be added to a passkey account and removed again while a passkey remains; `passkeys: false` gives a password-and-code-only mode.
+- **Token ids in the audit log** are the grant or token id, never a secret; recovery codes are HMAC-hashed with the master key (not scrypt: they are random, not guessable).
+- **The authenticator-app QR code is not drawn**: the setup key is shown with copy and an `otpauth://` link (a QR encoder is a follow-up).
+- **The CA is limited by name constraints** to the host name and `localhost`; the short name `ai` from the plan is not in the certificate (it would be refused by the constraint). Use the full name.
+- **OAuth tokens are only valid on `/mcp`** (audience binding by path), refresh tokens rotate with reuse detection, and registration is rate limited per address and capped at 200 clients.
+- **Host allow-list and HSTS** (180 days, this host only) are on whenever an `origin` / `tls` is configured. A plain-http request to the https port is simply dropped by Node.
+- **Tests:** passkey and OAuth flows are covered by a virtual authenticator helper (unit level) and by `scripts/e2e-auth.mjs` (real Chromium with a CDP virtual authenticator, axe, phone viewport) rather than inside vitest; the MCP SDK client interop test is in vitest.
+- **Calling a tool the caller may not see** answers "not found" (hidden, as designed) and is written to the audit log as `access.denied`.
+
+## Follow-ups
+- QR code for the authenticator-app setup key.
+- CORS for browser-based MCP clients (OAuth endpoints are for native/CLI clients today).
+- Admin list/revoke of other people's OAuth grants (API tokens already have `tokens.manage.all`).
+- Certificate reload without a restart, and a reminder in the UI when the certificate is close to expiry (a warning is logged at start).
+- Audit log retention/rotation and shipping off the box (out of scope here; the log grows slowly).
+- Replace `node:sqlite` by `better-sqlite3` if Node removes the experimental flag differently.
+- Rollout (step 10): fixed IP, local DNS record, install the CA on devices, `auth` block, deploy, `setup`, second device, scoped token and OAuth for Claude Code, then let the legacy token switch itself off.

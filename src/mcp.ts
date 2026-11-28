@@ -12,6 +12,8 @@ export interface McpContext {
   /** Records an audited action or a denial. Optional: without it nothing is recorded */
   audit?: (event: AuditDescriptor & { outcome: "allowed" | "denied" | "error" }) => void;
   now?: () => number;
+  /** Filled with the tools this caller may not see (name to the permission it lacks), so a call to one can be audited */
+  hidden?: Map<string, Permission>;
 }
 
 type Define = <S extends z.ZodRawShape>(
@@ -29,7 +31,10 @@ type Define = <S extends z.ZodRawShape>(
 function makeDefine(server: McpServer, ctx: McpContext): Define {
   const now = ctx.now ?? Date.now;
   return (name, config, permission, handler, audit) => {
-    if (!can(ctx.principal, permission)) return;
+    if (!can(ctx.principal, permission)) {
+      ctx.hidden?.set(name, permission);
+      return;
+    }
     const callback = async (args: never) => {
       if (!can(ctx.principal, permission)) {
         ctx.audit?.({ action: "access.denied", target: `mcp:${name}`, outcome: "denied", detail: { permission } });

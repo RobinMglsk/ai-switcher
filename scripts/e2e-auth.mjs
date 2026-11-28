@@ -26,7 +26,7 @@ if (!setupLink) { console.log(out); process.exit(1); }
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ["--no-sandbox"] });
 async function newUser(opts = {}) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...opts });
+  const ctx = await browser.newContext({ viewport: DOCS_DIR ? { width: 960, height: 760 } : { width: 1280, height: 900 }, ...opts });
   await ctx.addInitScript({ path: axeSrc }); // loaded before the page, so the app's CSP is not in the way
   const page = await ctx.newPage();
   page.on("console", (m) => { if (m.type() === "error" && !/status of (40[0-9]|429)/.test(m.text())) problems.push(`console: ${m.text()}`); });
@@ -37,7 +37,13 @@ async function newUser(opts = {}) {
   const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
   return { ctx, page, cdp, authenticatorId };
 }
-const shot = (page, name) => page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true });
+// With E2E_DOCS_DIR set the run also writes the README screenshots (viewport-sized, so they stay small)
+const DOCS_DIR = process.env.E2E_DOCS_DIR;
+const DOC_NAMES = { "e3-login": "auth-login", "e2-account": "auth-account", "e5-users": "auth-users", "e4-audit": "auth-audit", "e7-consent": "auth-consent", "e6-stepup": "auth-stepup" };
+const shot = async (page, name) => {
+  await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true });
+  if (DOCS_DIR && DOC_NAMES[name]) await page.screenshot({ path: `${DOCS_DIR}/${DOC_NAMES[name]}.png` });
+};
 const axe = async (page, id) => {
   const r = await page.evaluate(async () => (await axe.run(document.body, { runOnly: ["wcag2a", "wcag2aa"] })).violations.filter((v) => ["serious", "critical"].includes(v.impact)).map((v) => `${v.id}:${v.nodes.length}`));
   rec(`A11Y ${id}: no serious/critical axe violations`, r.length === 0, r.join(" "));

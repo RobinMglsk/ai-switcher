@@ -458,7 +458,14 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   app.post("/mcp", { config: { authOnly: true, bearerOnly: true } }, async (req, reply) => {
     reply.hijack();
     const principal = req.principal!;
-    const server = createMcpServer(manager, models, { principal, audit: (e) => record({ actor: actorOf(principal), ...meta(req), ...e }) });
+    const hidden = new Map<string, Permission>();
+    const server = createMcpServer(manager, models, { principal, hidden, audit: (e) => record({ actor: actorOf(principal), ...meta(req), ...e }) });
+    // a tool the caller may not see answers "not found"; the attempt still belongs in the audit log
+    const call = req.body as { method?: unknown; params?: { name?: unknown } } | undefined;
+    if (call?.method === "tools/call" && typeof call.params?.name === "string" && hidden.has(call.params.name)) {
+      const name = call.params.name.slice(0, 60);
+      recordThrottled(`${principal.kind}:${principal.name}|mcp:${name}`, { actor: actorOf(principal), ...meta(req), action: "access.denied", target: `mcp:${name}`, outcome: "denied", detail: { permission: hidden.get(call.params.name), via: "mcp" } });
+    }
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.raw.on("close", () => {
       void transport.close();
