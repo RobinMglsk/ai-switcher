@@ -106,6 +106,34 @@ async function waitForServer() {
     await shoot(page, "logs.png", { fullPage: true });
     await desktop.close();
 
+    // ---- Models tab: a download in progress, installed models, presets (one has a missing model file)
+    const mctx = await browser.newContext({ viewport: { width: 960, height: 720 }, deviceScaleFactor: 1 });
+    const mp = await mctx.newPage();
+    await login(mp);
+    await mp.click("#tab-models");
+    await mp.waitForSelector("#installed table");
+    await mp.waitForSelector("#presets article");
+    await mp.fill("#dl-repo", "unsloth/Qwen-Image-Edit-2511-GGUF");
+    await mp.fill("#dl-file", "qwen-image-edit-2511-Q6_K.gguf");
+    await mp.click("#dl-form button[type=submit]");
+    await mp.waitForFunction(() => Number(document.querySelector("#downloads [role=progressbar]")?.getAttribute("aria-valuenow")) >= 8, null, { timeout: 30000 });
+    await mp.mouse.move(1, 1);
+    const pageHeight = await mp.evaluate(() => document.documentElement.scrollHeight);
+    await mp.setViewportSize({ width: 960, height: pageHeight });
+    const region = async (name, fromSel, toSel) => {
+      const box = await mp.evaluate(([f, t]) => {
+        const a = document.querySelector(f).getBoundingClientRect();
+        const b = document.querySelector(t).getBoundingClientRect();
+        return { x: 0, y: Math.max(0, a.top + scrollY - 12), width: 960, height: b.bottom + scrollY - (a.top + scrollY) + 28 };
+      }, [fromSel, toSel]);
+      await mp.screenshot({ path: out("screenshots", name), clip: box });
+    };
+    await region("models-download.png", "#storage-head", "#downloads .card:last-child");
+    await region("models-installed.png", "#installed-head", "#installed .store:last-child");
+    await region("models-presets.png", "#presets article:nth-of-type(2)", "#presets article:nth-of-type(4)");
+    await mp.click("#downloads button:has-text('Cancel and discard')");
+    await mctx.close();
+
     const lightCtx = await browser.newContext({ viewport: { width: 960, height: 720 }, deviceScaleFactor: 1 });
     await lightCtx.addInitScript(() => localStorage.setItem("mglsk-theme", "light"));
     const lightPage = await lightCtx.newPage();
