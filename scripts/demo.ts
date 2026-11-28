@@ -1,7 +1,7 @@
 // Demo server with simulated containers: no Docker needed. Used to take the README screenshots
 // (scripts/screenshots.cjs) and handy for trying the UI. Run: AI_SWITCH_TOKEN=demo-token-0123456789 pnpm demo
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, openSync, closeSync, ftruncateSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, openSync, closeSync, ftruncateSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -143,10 +143,17 @@ const cleanup = () => rmSync(dataDir, { recursive: true, force: true });
 process.on("exit", cleanup);
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => process.exit(0));
 
+import { ggufBytes } from "../test/helpers/gguf.js";
+
 const sparse = (rel: string, gib: number) => {
   const abs = join(dataDir, rel);
   mkdirSync(dirname(abs), { recursive: true });
   const fd = openSync(abs, "w");
+  if (abs.endsWith(".gguf")) {
+    // a real header (so the Models tab can read it) in front of the sparse weights
+    const rows = Math.round((gib * GIB) / (34 / 32) / 4096);
+    writeSync(fd, ggufBytes([["general.architecture", "str", "llama"], ["general.name", "str", rel.split("/").pop()!.replace(/\.gguf$/, "")], ["general.file_type", "u32", 7], ["llama.context_length", "u32", 131072], ["llama.block_count", "u32", 48], ["llama.embedding_length", "u32", 5120], ["llama.attention.head_count", "u32", 40], ["llama.attention.head_count_kv", "u32", 8]], [{ dims: [4096, rows], type: 8 }]));
+  }
   ftruncateSync(fd, Math.round(gib * GIB));
   closeSync(fd);
 };
@@ -154,6 +161,7 @@ const FILES: [string, number][] = [
   ["llama/gpt-oss-20b/gpt-oss-20b-MXFP4.gguf", 12.1],
   ["llama/gpt-oss-120b/gpt-oss-120b-MXFP4.gguf", 62.3],
   ["llama/qwen3.8-27b/Qwen3.8-27B-Q8_0.gguf", 28.6],
+  ["llama/kimi-k2/Kimi-K2-Q8_0.gguf", 180],
   ["llama/qwen3.8-27b/mmproj-model-bf16.gguf", 1.1],
   ["comfy/diffusion_models/z_image_turbo_bf16.safetensors", 12.3],
   ["comfy/diffusion_models/acestep_v1.5_turbo.safetensors", 4.8],
@@ -178,6 +186,11 @@ load-on-startup = false
 model = /models/qwen3.8-27b/Qwen3.8-27B-Q8_0.gguf
 mmproj = /models/qwen3.8-27b/mmproj-model-bf16.gguf
 c = 65536
+load-on-startup = false
+
+[kimi-k2]
+model = /models/kimi-k2/Kimi-K2-Q8_0.gguf
+c = 32768
 load-on-startup = false
 
 ; Fix the filename once the download finishes

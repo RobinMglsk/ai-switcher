@@ -104,6 +104,7 @@ const entriesSchema = z.record(z.string().max(60), z.string().max(1000)).refine(
 const downloadBody = z
   .object({ store: z.string().max(60), folder: z.string().max(120).optional(), repo: z.string().max(200), file: z.string().max(1024), revision: z.string().max(120).optional() })
   .strict();
+const infoQuery = z.object({ store: z.string().max(60), path: z.string().max(1024), ctx: z.coerce.number().int().min(1).max(100_000_000).optional() }).strict();
 const presetBody = z.object({ entries: entriesSchema, restart: z.boolean().optional() }).strict();
 const createPresetBody = z.object({ name: z.string().max(80), entries: entriesSchema, restart: z.boolean().optional() }).strict();
 
@@ -440,6 +441,11 @@ export function buildApp(opts: AppOptions): FastifyInstance {
       return { deleted: await models.deleteFile(store, path, { force: flag(req.query.force) }) };
     });
 
+    app.get<{ Querystring: { store?: string; path?: string; ctx?: string } }>("/api/models/info", needs("models.read"), async (req) => {
+      const { store, path, ctx } = parseBody(infoQuery, req.query);
+      return models.inspect(store, path, { ctx });
+    });
+    app.get<{ Params: { name: string } }>("/api/models/presets/:name/fit", needs("presets.read"), async (req) => models.presetFit(req.params.name));
     app.get("/api/models/presets", needs("presets.read"), async () => models.presetState());
     app.get("/api/models/bench", needs("presets.read"), async () => models.benchState());
     app.get("/api/models/loaded", needs("presets.read"), async () => models.loaded());

@@ -69,6 +69,8 @@ const EXPECTED: Record<string, string> = {
   "POST /api/models/downloads": "models.download",
   "DELETE /api/models/downloads/:id": "models.download",
   "DELETE /api/models/files": "models.delete",
+  "GET /api/models/info": "models.read",
+  "GET /api/models/presets/:name/fit": "presets.read",
   "GET /api/models/loaded": "presets.read",
   "POST /api/models/presets/:name/load": "services.control",
   "GET /api/models/bench": "presets.read",
@@ -207,7 +209,7 @@ describe("session-only and bearer-only routes", () => {
 });
 
 describe("MCP tools follow the caller's permissions", () => {
-  const VIEWER = ["get_benchmarks", "get_downloads", "get_loaded_model", "get_logs", "get_presets", "get_status", "list_models"].sort();
+  const VIEWER = ["get_benchmarks", "get_downloads", "get_loaded_model", "get_logs", "get_presets", "get_status", "inspect_model", "list_models"].sort();
   const OPERATOR = [...VIEWER, "benchmark_preset", "cancel_download", "create_preset", "download_model", "load_preset", "remove_preset", "restart_container", "save_preset", "start_container", "stop_container", "switch_mode"].sort();
   const ADMIN = [...OPERATOR, "delete_model"].sort();
 

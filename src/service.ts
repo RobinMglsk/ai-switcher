@@ -106,6 +106,11 @@ export class ServiceManager {
     return { name: c.name, label: c.label, description: c.description, url: c.url, ...info, ready };
   }
 
+  /** Memory counters only: no container inspect, no health probes */
+  memory(): Promise<MemoryInfo> {
+    return this.system.memory();
+  }
+
   async status(): Promise<Status> {
     const [containers, memory] = await Promise.all([
       Promise.all(this.config.containers.map((c) => this.containerStatus(c))),
