@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { z } from "zod";
 
 const containerSchema = z.object({
@@ -15,15 +16,69 @@ const modeSchema = z.object({
   stop: z.array(z.string()),
 });
 
+const absolute = z.string().min(1).refine((p) => isAbsolute(p), "must be an absolute path");
+
+const storeSchema = z.object({
+  id: z.string().regex(/^[a-z0-9_-]+$/, "invalid store id"),
+  label: z.string().min(1),
+  /** Directory as seen inside the ai-switch container */
+  dir: absolute,
+  /** File extensions that count as models (and that may be downloaded into this store) */
+  extensions: z.array(z.string().regex(/^\.[a-z0-9]+$/, "extensions look like .gguf")).min(1),
+  /** If set, files live in one of these top-level folders (ComfyUI model types) */
+  folders: z.array(z.string().regex(/^[A-Za-z0-9._-]+$/)).optional(),
+  /** Container that uses this store, shown next to the models */
+  service: z.string().optional(),
+});
+
+const presetsSchema = z.object({
+  /** The llama.cpp preset file (models.ini), writable by ai-switch. Edited in place so a single-file bind mount keeps working */
+  file: absolute,
+  /** Container restarted when the user asks to apply changes */
+  service: z.string(),
+  /** Store whose files the presets point to */
+  store: z.string(),
+  /** Where that store is mounted inside the llama container; preset paths must start with it */
+  containerPrefix: z.string().default("/models"),
+  backupDir: absolute.optional(),
+  keepBackups: z.number().int().min(1).max(100).default(10),
+});
+
+const modelsSchema = z.object({
+  stores: z.array(storeSchema).min(1),
+  presets: presetsSchema.optional(),
+  download: z
+    .object({
+      hosts: z.array(z.string().min(1)).min(1).default(["huggingface.co", "hf.co"]),
+      minFreeGiB: z.number().min(0).default(20),
+      /** Name of the environment variable that holds an optional Hugging Face token (gated repos) */
+      tokenEnv: z.string().default("HF_TOKEN"),
+    })
+    .default({ hosts: ["huggingface.co", "hf.co"], minFreeGiB: 20, tokenEnv: "HF_TOKEN" }),
+});
+
 export const configSchema = z
   .object({
     containers: z.array(containerSchema).min(1),
     modes: z.record(z.string().regex(/^[a-z0-9_-]+$/), modeSchema),
+    models: modelsSchema.optional(),
   })
   .superRefine((cfg, ctx) => {
     const names = new Set(cfg.containers.map((c) => c.name));
     if (names.size !== cfg.containers.length) {
       ctx.addIssue({ code: "custom", message: "duplicate container names" });
+    }
+    if (cfg.models) {
+      const storeIds = new Set(cfg.models.stores.map((x) => x.id));
+      if (storeIds.size !== cfg.models.stores.length) ctx.addIssue({ code: "custom", message: "duplicate model store ids" });
+      for (const st of cfg.models.stores) {
+        if (st.service && !names.has(st.service)) ctx.addIssue({ code: "custom", message: `store "${st.id}" references unknown container "${st.service}"` });
+      }
+      const pr = cfg.models.presets;
+      if (pr) {
+        if (!names.has(pr.service)) ctx.addIssue({ code: "custom", message: `presets reference unknown container "${pr.service}"` });
+        if (!storeIds.has(pr.store)) ctx.addIssue({ code: "custom", message: `presets reference unknown store "${pr.store}"` });
+      }
     }
     for (const [mode, def] of Object.entries(cfg.modes)) {
       for (const n of [...def.start, ...def.stop]) {
@@ -36,6 +91,9 @@ export const configSchema = z
 
 export type Config = z.infer<typeof configSchema>;
 export type ContainerConfig = Config["containers"][number];
+export type ModelsConfig = NonNullable<Config["models"]>;
+export type StoreConfig = ModelsConfig["stores"][number];
+export type PresetsConfig = NonNullable<ModelsConfig["presets"]>;
 
 export class ConfigError extends Error {}
 

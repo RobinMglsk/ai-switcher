@@ -16,8 +16,86 @@
     }
   ],
   "modes": {
-    "comfy": { "label": "ComfyUI", "start": ["comfy"], "stop": ["llama"] },
-    "llama": { "label": "llama.cpp", "start": ["llama"], "stop": ["comfy"] },
-    "off": { "label": "Everything off", "start": [], "stop": ["comfy", "llama"] }
+    "comfy": {
+      "label": "ComfyUI",
+      "start": [
+        "comfy"
+      ],
+      "stop": [
+        "llama"
+      ]
+    },
+    "llama": {
+      "label": "llama.cpp",
+      "start": [
+        "llama"
+      ],
+      "stop": [
+        "comfy"
+      ]
+    },
+    "off": {
+      "label": "Everything off",
+      "start": [],
+      "stop": [
+        "comfy",
+        "llama"
+      ]
+    }
+  },
+  "models": {
+    "stores": [
+      {
+        "id": "llama",
+        "label": "llama.cpp",
+        "dir": "/models",
+        "extensions": [
+          ".gguf"
+        ],
+        "service": "llama"
+      },
+      {
+        "id": "comfy",
+        "label": "ComfyUI",
+        "dir": "/comfy-models",
+        "extensions": [
+          ".safetensors",
+          ".gguf",
+          ".ckpt",
+          ".pt",
+          ".pth",
+          ".bin"
+        ],
+        "folders": [
+          "checkpoints",
+          "diffusion_models",
+          "unet",
+          "text_encoders",
+          "clip",
+          "vae",
+          "loras",
+          "clip_vision",
+          "controlnet",
+          "upscale_models"
+        ],
+        "service": "comfy"
+      }
+    ],
+    "presets": {
+      "file": "/config/models.ini",
+      "service": "llama",
+      "store": "llama",
+      "containerPrefix": "/models",
+      "backupDir": "/data/backups",
+      "keepBackups": 10
+    },
+    "download": {
+      "hosts": [
+        "huggingface.co",
+        "hf.co"
+      ],
+      "minFreeGiB": 20,
+      "tokenEnv": "HF_TOKEN"
+    }
   }
 }

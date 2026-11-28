@@ -79,7 +79,7 @@ describe("public routes", () => {
     expect(r.headers["x-content-type-options"]).toBe("nosniff");
     expect(r.body).not.toContain(TOKEN);
     expect(r.headers["content-security-policy"]).toContain("font-src 'self'");
-    for (const asset of ["/app.js", "/theme.js", "/style.css", "/favicon.svg"]) {
+    for (const asset of ["/app.js", "/theme.js", "/ui.js", "/models.js", "/style.css", "/favicon.svg"]) {
       expect((await app.inject({ url: asset })).statusCode, asset).toBe(200);
     }
   });

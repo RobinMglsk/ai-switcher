@@ -1,0 +1,335 @@
+import { confirmButton, el, fmtBytes, fmtDuration, fmtGiB, meter } from "/ui.js";
+
+const PRESET_KEY_ORDER = ["model", "mmproj", "c", "n-gpu-layers", "flash-attn", "jinja", "load-mode", "load-on-startup"];
+const PATH_KEYS = new Set(["model", "mmproj", "model-draft"]);
+let uid = 0;
+const nextId = (p) => `${p}-${++uid}`;
+
+/**
+ * The Models tab: storage, downloads, installed files and llama.cpp presets.
+ * `api(path, method, body)` comes from app.js (adds the token, throws on errors).
+ */
+export function createModels({ api }) {
+  const root = document.getElementById("models");
+  const $ = (id) => document.getElementById(id);
+  let overview = null;
+  let presets = null;
+  let presetsError = "";
+  let pollTimer = null;
+  let visible = false;
+  let busy = false;
+  let lastActive = new Set();
+
+  // ---- messages ----
+  function say(msg, kind = "warn") {
+    const box = $("models-message");
+    box.hidden = !msg;
+    box.dataset.kind = kind;
+    box.replaceChildren(...(msg ? [el("strong", {}, kind === "error" ? "error" : kind === "ok" ? "done" : "working"), msg] : []));
+  }
+
+  async function act(label, fn) {
+    if (busy) return;
+    busy = true;
+    say(label);
+    try {
+      const done = await fn();
+      say(done ?? "", done ? "ok" : "warn");
+    } catch (e) {
+      if (e.message !== "auth") say(e.message, "error");
+    } finally {
+      busy = false;
+    }
+  }
+
+  // ---- data ----
+  async function refreshAll() {
+    overview = await api("/api/models");
+    presetsError = "";
+    presets = null;
+    if (overview.presets.enabled) {
+      try {
+        presets = await api("/api/models/presets");
+      } catch (e) {
+        if (e.message === "auth") throw e;
+        presetsError = e.message;
+      }
+    }
+    render();
+  }
+
+  async function pollDownloads() {
+    clearTimeout(pollTimer);
+    if (!visible) return;
+    let active = 0;
+    try {
+      const { downloads } = await api("/api/models/downloads");
+      if (overview) overview.downloads = downloads;
+      const nowActive = new Set(downloads.filter((d) => d.status === "queued" || d.status === "downloading").map((d) => d.id));
+      active = nowActive.size;
+      const finished = [...lastActive].some((id) => !nowActive.has(id));
+      lastActive = nowActive;
+      if (finished) await refreshAll(); // new file on disk: reload everything
+      else renderDownloads();
+    } catch (e) {
+      if (e.message === "auth") return;
+    }
+    pollTimer = setTimeout(pollDownloads, active ? 1000 : 4000);
+  }
+
+  // ---- storage ----
+  function renderStorage() {
+    $("storage").replaceChildren(...overview.stores.map((s) => meter(`${s.label} disk`, s.totalBytes - s.freeBytes, s.totalBytes, `${fmtGiB(s.freeBytes)} free of ${fmtGiB(s.totalBytes)}`)).filter(Boolean));
+  }
+
+  // ---- download form ----
+  function renderForm() {
+    const form = $("dl-form");
+    const keep = {
+      store: form.querySelector("select[name=store]")?.value,
+      repo: form.querySelector("input[name=repo]")?.value ?? "",
+      file: form.querySelector("input[name=file]")?.value ?? "",
+      folder: form.querySelector("[name=folder]")?.value ?? "",
+    };
+    const storeSel = el("select", { name: "store", id: "dl-store" }, ...overview.stores.map((s) => el("option", { value: s.id }, s.label)));
+    if (keep.store && overview.stores.some((s) => s.id === keep.store)) storeSel.value = keep.store;
+    const folderWrap = el("div", { class: "field" });
+    const buildFolder = () => {
+      const st = overview.stores.find((s) => s.id === storeSel.value);
+      const prev = folderWrap.querySelector("[name=folder]")?.value ?? keep.folder;
+      const control = st.folders
+        ? el("select", { name: "folder", id: "dl-folder" }, ...st.folders.map((f) => el("option", { value: f }, f)))
+        : el("input", { name: "folder", id: "dl-folder", type: "text", placeholder: "repo name", autocomplete: "off", maxlength: "100" });
+      if (prev) control.value = prev;
+      folderWrap.replaceChildren(el("label", { class: "label", for: "dl-folder" }, st.folders ? "model type" : "folder"), control);
+    };
+    storeSel.addEventListener("change", () => { folderWrap.querySelector("[name=folder]")?.remove(); keep.folder = ""; buildFolder(); });
+    buildFolder();
+    const repo = el("input", { name: "repo", id: "dl-repo", type: "text", required: true, placeholder: "unsloth/Qwen-Image-Edit-2511-GGUF", autocomplete: "off", spellcheck: "false", maxlength: "190", value: keep.repo });
+    const file = el("input", { name: "file", id: "dl-file", type: "text", required: true, placeholder: "qwen-image-edit-2511-Q6_K.gguf", autocomplete: "off", spellcheck: "false", maxlength: "500", value: keep.file });
+    form.replaceChildren(
+      el("div", { class: "field" }, el("label", { class: "label", for: "dl-store" }, "store"), storeSel),
+      folderWrap,
+      el("div", { class: "field wide" }, el("label", { class: "label", for: "dl-repo" }, "huggingface repo"), repo),
+      el("div", { class: "field wide" }, el("label", { class: "label", for: "dl-file" }, "file in the repo"), file),
+      el("div", { class: "field" }, el("button", { type: "submit", class: "btn btn-primary" }, "Download")),
+    );
+    $("token-note").hidden = overview.hasToken;
+  }
+
+  $("dl-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const body = { store: f.get("store"), repo: String(f.get("repo")).trim(), file: String(f.get("file")).trim() };
+    const folder = String(f.get("folder") ?? "").trim();
+    if (folder) body.folder = folder;
+    act("starting download...", async () => {
+      await api("/api/models/downloads", "POST", body);
+      e.target.querySelector("[name=repo]").value = "";
+      e.target.querySelector("[name=file]").value = "";
+      await pollDownloads();
+      return "";
+    });
+  });
+
+  // ---- downloads ----
+  function downloadCard(d) {
+    const live = d.status === "queued" || d.status === "downloading";
+    const pct = d.totalBytes ? Math.min(100, (d.bytes / d.totalBytes) * 100) : 0;
+    const fill = el("span");
+    fill.style.width = `${pct.toFixed(1)}%`;
+    const detail = live
+      ? d.status === "queued"
+        ? "waiting for the running download to finish"
+        : [`${fmtBytes(d.bytes)}${d.totalBytes ? ` / ${fmtBytes(d.totalBytes)}` : ""}`, d.speedBps ? `${fmtBytes(d.speedBps)}/s` : "", d.etaSeconds ? `${fmtDuration(d.etaSeconds)} left` : ""].filter(Boolean).join(" · ")
+      : d.status === "done"
+        ? `${fmtBytes(d.bytes)} · ${d.verified ? "sha256 verified" : "no checksum published"}`
+        : d.status === "cancelled" ? "cancelled, the partial file is kept for resuming" : "";
+    const badgeClass = d.status === "done" ? "ready" : d.status === "error" ? "failed" : live ? "starting" : "stopped";
+    return el("article", { class: "card dl", "aria-label": `download ${d.file}` },
+      el("div", { class: "card-head" },
+        el("h3", { class: "card-title ident" }, d.file.split("/").pop(), el("span", { class: "host" }, `${d.repo} → ${d.store}/${d.path}`)),
+        el("span", { class: `badge ${badgeClass}` }, el("i", { class: "dot" }), d.status)),
+      live || d.status === "done" ? el("div", { class: "bar progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(pct)), "aria-label": `${d.file} progress` }, fill) : null,
+      el("p", { class: "desc" }, detail),
+      d.error ? el("p", { class: "error", role: "alert" }, d.error) : null,
+      el("div", { class: "actions" },
+        live ? el("button", { type: "button", class: "btn btn-danger", onclick: () => act("cancelling...", async () => { await api(`/api/models/downloads/${d.id}`, "DELETE"); await pollDownloads(); return ""; }) }, "Cancel") : null,
+        live ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => act("cancelling...", async () => { await api(`/api/models/downloads/${d.id}?discard=true`, "DELETE"); await pollDownloads(); await refreshAll(); return ""; }) }, "Cancel and discard") : null,
+        !live ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => act("", async () => { await api(`/api/models/downloads/${d.id}`, "DELETE"); await pollDownloads(); return ""; }) }, "Dismiss") : null));
+  }
+
+  function renderDownloads() {
+    const list = overview?.downloads ?? [];
+    $("downloads").replaceChildren(...list.map(downloadCard));
+  }
+
+  // ---- installed ----
+  function renderInstalled() {
+    const total = overview.stores.reduce((n, s) => n + s.files.length, 0);
+    $("installed-note").textContent = `${total} files`;
+    $("installed").replaceChildren(...overview.stores.map((s) => {
+      const bytes = s.files.reduce((n, f) => n + f.sizeBytes, 0);
+      const rows = s.files.map((f) =>
+        el("tr", {},
+          el("td", { class: "path" }, f.path, f.partial ? el("span", { class: "tag warn" }, "partial") : null, f.link ? el("span", { class: "tag" }, "cache link") : null,
+            f.usedBy.length ? el("span", { class: "tag ok" }, `used by ${f.usedBy.join(", ")}`) : null),
+          el("td", { class: "num" }, fmtBytes(f.sizeBytes)),
+          el("td", { class: "act" }, confirmButton({
+            label: "Delete",
+            confirmLabel: f.usedBy.length ? "Delete anyway" : "Confirm",
+            onConfirm: () => act(`deleting ${f.name}...`, async () => {
+              await api(`/api/models/files?store=${encodeURIComponent(s.id)}&path=${encodeURIComponent(f.path)}${f.usedBy.length ? "&force=true" : ""}`, "DELETE");
+              await refreshAll();
+              return `deleted ${f.path}`;
+            }),
+          }))));
+      return el("div", { class: "store" },
+        el("h3", { class: "store-title" }, s.label, el("span", { class: "comment-inline" }, `${s.files.length} files, ${fmtGiB(bytes)}`)),
+        s.files.length
+          ? el("table", { class: "table", "aria-label": `${s.label} models` }, el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "file"), el("th", { scope: "col", class: "num" }, "size"), el("th", { scope: "col" }, el("span", { class: "sr-only" }, "actions")))), el("tbody", {}, ...rows))
+          : el("p", { class: "desc" }, "no model files yet"));
+    }));
+  }
+
+  // ---- presets ----
+  function keyOrder(entries) {
+    const keys = Object.keys(entries);
+    return [...PRESET_KEY_ORDER.filter((k) => keys.includes(k)), ...keys.filter((k) => !PRESET_KEY_ORDER.includes(k))];
+  }
+
+  function kvRow(rows, key, value, canRemove) {
+    const id = nextId("kv");
+    const input = el("input", { id, type: "text", value, "data-key": key, autocomplete: "off", spellcheck: "false", maxlength: "1000", ...(PATH_KEYS.has(key) ? { list: "model-paths" } : {}) });
+    const row = el("div", { class: "kv" }, el("label", { class: "label", for: id }, key), input,
+      canRemove ? el("button", { type: "button", class: "btn btn-ghost", "aria-label": `remove ${key}`, onclick: () => row.remove() }, "×") : el("span"));
+    rows.append(row);
+    return row;
+  }
+
+  const collect = (rows) => {
+    const out = {};
+    for (const input of rows.querySelectorAll("input[data-key]")) {
+      const v = input.value.trim();
+      if (v) out[input.dataset.key] = v;
+    }
+    return out;
+  };
+
+  function presetCard({ name, entries, problems }, { isDefaults = false } = {}) {
+    const writable = presets.writable;
+    const rows = el("div", { class: "kvs" });
+    for (const k of keyOrder(entries)) kvRow(rows, k, entries[k], !(k === "model" && !isDefaults));
+
+    const addKey = el("input", { type: "text", placeholder: "key, e.g. c", list: "preset-keys", "aria-label": "new setting name", autocomplete: "off", maxlength: "40" });
+    const addVal = el("input", { type: "text", placeholder: "value", "aria-label": "new setting value", autocomplete: "off", maxlength: "1000" });
+    const addBtn = el("button", { type: "button", class: "btn btn-ghost", onclick: () => {
+      const k = addKey.value.trim();
+      if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(k)) return say("setting names are lowercase letters, digits and -", "error");
+      if (rows.querySelector(`input[data-key="${CSS.escape(k)}"]`)) return say(`"${k}" is already there`, "error");
+      if (!addVal.value.trim()) return say("give the setting a value", "error");
+      kvRow(rows, k, addVal.value.trim(), true);
+      addKey.value = "";
+      addVal.value = "";
+    } }, "Add setting");
+
+    const save = (restart) => act(`saving ${name}...`, async () => {
+      const r = await api(`/api/models/presets/${encodeURIComponent(name)}`, "PUT", { entries: collect(rows), restart });
+      await refreshAll();
+      return r.restarted ? `saved ${name} and restarted ${presets.service}` : `saved ${name}`;
+    });
+
+    return el("article", { class: "card preset", "aria-label": `preset ${name}` },
+      el("div", { class: "card-head" }, el("h3", { class: isDefaults ? "card-title" : "card-title ident" }, isDefaults ? "defaults" : name, isDefaults ? el("span", { class: "host" }, "applies to every preset") : null),
+        problems.length ? el("span", { class: "badge failed" }, el("i", { class: "dot" }), `${problems.length} problem${problems.length > 1 ? "s" : ""}`) : el("span", { class: "badge ready" }, el("i", { class: "dot" }), "ok")),
+      problems.length ? el("ul", { class: "problems" }, ...problems.map((p) => el("li", {}, p))) : null,
+      rows,
+      el("div", { class: "kv add" }, addKey, addVal, addBtn),
+      el("div", { class: "actions" },
+        el("button", { type: "button", class: "btn btn-primary", disabled: !writable, onclick: () => save(false) }, "Save"),
+        overview.presets.running ? el("button", { type: "button", class: "btn", disabled: !writable, onclick: () => save(true) }, `Save and restart ${presets.service}`) : null,
+        isDefaults ? null : confirmButton({ label: "Delete preset", disabled: !writable, onConfirm: () => act(`removing ${name}...`, async () => {
+          await api(`/api/models/presets/${encodeURIComponent(name)}`, "DELETE");
+          await refreshAll();
+          return `removed ${name}`;
+        }) })));
+  }
+
+  function newPresetCard() {
+    const name = el("input", { id: "np-name", type: "text", required: true, placeholder: "my-model", autocomplete: "off", maxlength: "64", pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]*" });
+    const model = el("input", { id: "np-model", type: "text", required: true, list: "model-paths", placeholder: `${presets.containerPrefix}/…/model.gguf`, autocomplete: "off", maxlength: "1000" });
+    const ctx = el("input", { id: "np-c", type: "text", inputmode: "numeric", placeholder: "context size, e.g. 32768", autocomplete: "off", maxlength: "10" });
+    const form = el("form", { class: "card preset new", "aria-label": "new preset" },
+      el("div", { class: "card-head" }, el("h3", { class: "card-title" }, "new preset")),
+      el("div", { class: "form-grid" },
+        el("div", { class: "field" }, el("label", { class: "label", for: "np-name" }, "name"), name),
+        el("div", { class: "field wide" }, el("label", { class: "label", for: "np-model" }, "model file"), model),
+        el("div", { class: "field" }, el("label", { class: "label", for: "np-c" }, "context (optional)"), ctx),
+        el("div", { class: "field" }, el("button", { type: "submit", class: "btn btn-primary", disabled: !presets.writable }, "Create"))));
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const entries = { model: model.value.trim(), "load-on-startup": "false" };
+      if (ctx.value.trim()) entries.c = ctx.value.trim();
+      act(`creating ${name.value}...`, async () => {
+        await api("/api/models/presets", "POST", { name: name.value.trim(), entries });
+        await refreshAll();
+        return `created ${name.value}`;
+      });
+    });
+    return form;
+  }
+
+  function renderPresets() {
+    const section = $("presets-section");
+    if (!overview.presets.enabled) { section.hidden = true; return; }
+    section.hidden = false;
+    const box = $("presets");
+    if (!presets) { box.replaceChildren(el("p", { class: "error", role: "alert" }, presetsError || "presets are not available")); return; }
+    const hint = !presets.writable
+      ? el("div", { class: "alert", "data-kind": "error", role: "alert" }, el("strong", {}, "read only"), "ai-switch cannot write the preset file. Give the user it runs as write access to it (the file, not only its folder), then reload.")
+      : null;
+    $("model-paths").replaceChildren(...presets.modelPaths.map((p) => el("option", { value: p })));
+    box.replaceChildren(...[hint, presetCard({ name: "*", entries: presets.defaults, problems: [] }, { isDefaults: true }), ...presets.presets.map((p) => presetCard(p)), newPresetCard()].filter(Boolean));
+  }
+
+  function render() {
+    if (!overview) return;
+    renderStorage();
+    renderForm();
+    renderDownloads();
+    renderInstalled();
+    renderPresets();
+  }
+
+  return {
+    /** True when the server has model management configured */
+    async available() {
+      try {
+        await api("/api/models/downloads");
+        return true;
+      } catch (e) {
+        if (e.message === "auth") throw e;
+        return false;
+      }
+    },
+    async show() {
+      visible = true;
+      say("");
+      await refreshAll();
+      lastActive = new Set(overview.downloads.filter((d) => d.status === "queued" || d.status === "downloading").map((d) => d.id));
+      pollDownloads();
+    },
+    hide() {
+      visible = false;
+      clearTimeout(pollTimer);
+    },
+    reset() {
+      visible = false;
+      clearTimeout(pollTimer);
+      overview = null;
+      presets = null;
+      for (const id of ["storage", "downloads", "installed", "presets", "dl-form", "model-paths"]) $(id)?.replaceChildren();
+      say("");
+    },
+  };
+}

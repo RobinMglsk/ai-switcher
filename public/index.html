@@ -49,7 +49,12 @@
       </div>
     </section>
 
-    <section id="dash" hidden>
+    <nav id="tabs" class="tabs" role="tablist" aria-label="Sections" hidden>
+      <button id="tab-services" class="tab" role="tab" type="button" aria-selected="true" aria-controls="dash">Services</button>
+      <button id="tab-models" class="tab" role="tab" type="button" aria-selected="false" aria-controls="models" tabindex="-1" hidden>Models</button>
+    </nav>
+
+    <section id="dash" role="tabpanel" aria-labelledby="tab-services" hidden>
       <div id="message" class="alert" role="status" hidden></div>
 
       <div class="section-head"><h2>Mode</h2><p class="comment">stops the other service first, then starts the wanted one</p></div>
@@ -62,6 +67,34 @@
       <hr>
       <div class="section-head"><h2>Memory</h2><p class="comment">system ram, gpu vram and gtt</p></div>
       <div id="memory" class="meters"></div>
+    </section>
+
+    <section id="models" role="tabpanel" aria-labelledby="tab-models" hidden>
+      <div id="models-message" class="alert" role="status" hidden></div>
+
+      <div id="storage-head" class="section-head"><h2>Storage</h2><p class="comment">free disk space per model folder</p></div>
+      <div id="storage" class="meters"></div>
+
+      <hr>
+      <div class="section-head"><h2>Download</h2><p class="comment">from huggingface.co, resumable and checksum-checked</p></div>
+      <form id="dl-form" class="form-grid" aria-label="Download a model"></form>
+      <p id="token-note" class="note" hidden>gated repos need a Hugging Face token: set HF_TOKEN in the server's .env and restart ai-switch</p>
+      <div id="downloads" class="cards" aria-live="polite"></div>
+
+      <hr>
+      <div id="installed-head" class="section-head"><h2>Installed</h2><p id="installed-note" class="comment"></p></div>
+      <div id="installed"></div>
+
+      <div id="presets-section" hidden>
+        <hr>
+        <div class="section-head"><h2>Presets</h2><p class="comment">llama.cpp model presets (models.ini), saved with a backup</p></div>
+        <div id="presets" class="cards"></div>
+        <datalist id="model-paths"></datalist>
+        <datalist id="preset-keys">
+          <option value="model"></option><option value="mmproj"></option><option value="c"></option><option value="n-gpu-layers"></option>
+          <option value="flash-attn"></option><option value="jinja"></option><option value="load-mode"></option><option value="load-on-startup"></option>
+        </datalist>
+      </div>
     </section>
   </main>
 
