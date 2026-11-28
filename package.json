@@ -11,18 +11,21 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "demo": "tsx scripts/demo.ts",
-    "docs:assets": "node scripts/docs-assets.cjs"
+    "docs:assets": "node scripts/docs-assets.cjs",
+    "cli": "node dist/cli.js"
   },
   "engines": {
     "node": ">=22"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@simplewebauthn/server": "^14.1.0",
     "fastify": "^5.12.8",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "jsqr": "^1.4.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

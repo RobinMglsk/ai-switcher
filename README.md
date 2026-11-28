@@ -6,9 +6,11 @@ Web UI, REST API and MCP server to switch the GPU services on the AI box (for ex
 **ComfyUI** and **llama.cpp**. They share one GPU, and on unified-memory machines also the same RAM (see [Memory](#memory)), so the default is "one at a time":
 switching stops the other service first, then starts the wanted one and waits until it answers its health check.
 
-- Web UI: `http://<server>:8765/` (asks for the token, stored in the browser's localStorage)
-- REST: `http://<server>:8765/api/...`
-- MCP: `http://<server>:8765/mcp` (streamable HTTP, stateless)
+- Web UI: `https://<server>:8765/` (sign in with a passkey, or a password and a one-time code; see [Accounts](#accounts-and-sign-in))
+- REST: `https://<server>:8765/api/...` (session cookie or API token)
+- MCP: `https://<server>:8765/mcp` (streamable HTTP, stateless; sign in with OAuth or an API token)
+
+Without an `auth` block in the config the service still works the old way, over plain http with one shared bearer token.
 
 ## Screenshots
 
@@ -24,7 +26,7 @@ switching stops the other service first, then starts the wanted one and waits un
     <td width="50%"><img src="docs/screenshots/mobile.png" alt="Mobile layout"><br><sub>Works on a phone.</sub></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/screenshots/login.png" alt="Token prompt"><br><sub>Everything is behind a bearer token.</sub></td>
+    <td colspan="2"><img src="docs/screenshots/login.png" alt="Token prompt"><br><sub>A server without accounts asks for the shared token (with accounts see Accounts and sign-in below).</sub></td>
   </tr>
 </table>
 
@@ -38,13 +40,12 @@ switching stops the other service first, then starts the wanted one and waits un
 
 <sub>Screenshots come from the built-in demo server (simulated containers), see <a href="#develop">Develop</a>.</sub>
 
-Everything except `/`, its static assets and `/healthz` needs `Authorization: Bearer <token>`.
-The token lives in `~/ai-switch/.env` on the server (`AI_SWITCH_TOKEN`, at least 16 characters; the service refuses to start without one).
+Everything except `/`, its static assets, `/healthz` and the sign-in and OAuth endpoints needs a credential: a browser session, an API token or an OAuth token. Without accounts configured the credential is the shared token in `~/ai-switch/.env` (`AI_SWITCH_TOKEN`, at least 16 characters; the service refuses to start without one).
 
 ## REST
 
 ```bash
-TOKEN=...; B=http://<server>:8765; H="Authorization: Bearer $TOKEN"
+TOKEN=aisw_...; B=https://ai-switch.home.arpa:8765; H="Authorization: Bearer $TOKEN"   # add --cacert ca.crt to curl, see HTTPS below
 
 curl -H "$H" $B/api/status                               # containers, ready flags, active mode, RAM/VRAM
 curl -H "$H" -X POST "$B/api/mode/llama?wait=true"       # switch; wait=true blocks until ready (timeout=180 s default, max 600)
@@ -54,20 +55,114 @@ curl -H "$H" -X POST $B/api/containers/comfy/restart     # start | stop | restar
 curl -H "$H" "$B/api/containers/comfy/logs?tail=100"     # 1..500 lines, ANSI codes stripped
 ```
 
-Errors are `{"error": "..."}`: 401 bad token, 404 unknown mode/container, 409 another switch is running, 429 too many failed logins, 502 Docker refused.
+Errors are `{"error": "..."}`: 401 bad or missing credential, 403 not allowed for this role or scope (or `step_up_required`), 404 unknown mode/container, 409 another switch is running, 429 too many failed logins, 502 Docker refused.
 
 ## MCP
 
 Tools: `get_status`, `switch_mode`, `start_container`, `stop_container`, `restart_container`, `get_logs`.
 `switch_mode` waits until the service is ready by default. With the `models` block there are model tools too, see [Models](#models).
 
-Claude Code:
+Claude Code signs in with OAuth, as a person:
 
 ```bash
-claude mcp add --transport http ai-switch http://<server>:8765/mcp --header "Authorization: Bearer $TOKEN"
+export NODE_EXTRA_CA_CERTS=/path/to/ca.crt     # the private CA, see HTTPS
+claude mcp add --transport http ai-switch https://ai-switch.home.arpa:8765/mcp
+# then run /mcp in Claude Code and choose Authenticate: a browser opens on the consent screen
 ```
 
-Smoke test: `AI_SWITCH_URL=http://<server>:8765/mcp AI_SWITCH_TOKEN=... node scripts/mcp-smoke.mjs`
+or with an [API token](#api-tokens) instead of OAuth: `--header "Authorization: Bearer $TOKEN"`.
+A client only sees the tools its role and scopes allow.
+
+Smoke test: `AI_SWITCH_URL=https://<server>:8765/mcp AI_SWITCH_TOKEN=aisw_... NODE_EXTRA_CA_CERTS=ca.crt node scripts/mcp-smoke.mjs`
+
+## Accounts and sign-in
+
+Everything is built into the service (SQLite in `/data`, no external identity provider).
+
+![Sign in](docs/screenshots/auth-login.png)
+
+- **Two ways in, never one factor alone.** A **passkey** (fingerprint, face or PIN on your phone, laptop or security key), or a **password and a one-time code** (TOTP from an authenticator app). A password is never enough by itself, and neither is a code. Each person gets ten single-use **recovery codes** with a password account.
+- **People** are created by an administrator with a single-use invite link (24 hours). Three roles: **viewer** (look), **operator** (switch services, download models, edit presets), **admin** (also delete models, manage people, read the audit log).
+- **Step-up.** Sensitive actions (delete a model, edit presets, manage people, create tokens, add a passkey, approve an app) ask you to confirm again with your passkey or password and code. It stays fresh for 10 minutes.
+- **Lockout.** Repeated wrong guesses lock the account for a while (exponential back-off) and are rate limited per address.
+- **Sessions** are an HttpOnly, SameSite=Strict cookie (`__Host-` prefixed over https) with an 8 hour idle and 7 day absolute limit. State-changing requests are also checked against the `Origin`.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/auth-account.png" alt="Account page"><br><sub>Account: passkeys, password sign-in, sessions, API tokens and connected apps.</sub></td>
+    <td width="50%"><img src="docs/screenshots/auth-users.png" alt="Users page"><br><sub>Users (admins): roles, disable, reset, invite links.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/auth-audit.png" alt="Audit log"><br><sub>Audit log: filter, export, verify the hash chain.</sub></td>
+    <td width="50%"><img src="docs/screenshots/auth-stepup.png" alt="Step-up dialog"><br><sub>Step-up before a sensitive action.</sub></td>
+  </tr>
+</table>
+
+### Audit log
+
+Every sign-in, failure, denial and change is written to an append-only, **hash-chained** table (each row holds the hash of the one before it, and the database refuses updates and deletes). **Audit** in the UI filters it, exports JSON or CSV, and **Verify the chain** recomputes it. To catch a rewrite of the whole chain, note the latest hash somewhere else and compare later: `dist/cli.js audit-verify --head <hash>`. Secrets (passwords, codes, tokens) are never logged.
+
+### API tokens
+
+For scripts and curl. **Account, API tokens** creates one: a name, scopes `ai-switch:read`, `ai-switch:operate`, `ai-switch:delete` (a token can only *narrow* what its owner's role allows), and an expiry (90 days by default, one year at most). The token (`aisw_...`) is shown once; only a hash is stored. Last use is listed and a token can be revoked at any time. It stops working when its owner is disabled or reset.
+
+### Connect MCP clients with OAuth
+
+The service is an OAuth 2.1 authorization server for the MCP endpoint: discovery (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`), dynamic client registration, authorization code with **PKCE (S256)**, refresh-token rotation with reuse detection, and revocation. Approving an app happens on a consent screen behind a step-up, where you can tick fewer permissions than the app asked for. Access tokens live one hour; **Account, Connected apps** lists and disconnects them.
+
+![Consent screen](docs/screenshots/auth-consent.png)
+
+Anyone on the network can register an app under any name, so the consent screen shows where it will send you back to and warns you. OAuth tokens only work on `/mcp`.
+
+### Break-glass CLI (inside the container)
+
+```bash
+docker exec ai-switch node --disable-warning=ExperimentalWarning dist/cli.js <command>
+```
+
+| Command | What it does |
+|---|---|
+| `setup` | print a one-hour link that creates the first administrator |
+| `invite --username <name> --role <viewer\|operator\|admin>` | print an enrollment link |
+| `reset-user <name>` | wipe a person's sign-in, sessions, tokens and connected apps, print a new enrollment link (works for the last admin too) |
+| `unlock <name>` | clear a lockout |
+| `list-users` | everybody and their role |
+| `disable-legacy` / `enable-legacy` | turn the old shared token off or on |
+| `audit-verify [--head <hash>]` | recompute the audit chain |
+
+### Upgrading from the shared token
+
+Add the `auth` block (below), deploy, run `setup` and enroll yourself. With `legacyToken: "auto"` (the default) the shared token keeps working until the first administrator has enrolled, then switches itself off. `"on"` keeps it, `"off"` never allows it.
+
+### HTTPS and the private CA
+
+Passkeys only work on `https://` (or `localhost`) and on a **host name, not an IP address**, and a passkey is bound to that name for good: pick it once. The service serves https itself with a certificate from a tiny private CA:
+
+```bash
+scripts/make-ca.sh --host ai-switch.home.arpa --ip <server-ip> --out ./tls --ca-dir ./tls-ca
+TLS_DIR=./tls DEPLOY_HOST=user@<server> scripts/deploy.sh      # copies server.crt and server.key to data/tls
+```
+
+- The CA is limited by name constraints to that host name, so a leaked CA key cannot impersonate other sites on your devices. Keep `tls-ca/ca.key` **off the server**. Run the script again with the same `--ca-dir` to renew the server certificate (825 days); devices need nothing new.
+- **Install `ca.crt` once per device** and compare the fingerprint the script prints: macOS (Keychain Access, then Always Trust), iOS (install the profile, then Settings, General, About, Certificate Trust Settings), Windows (`certutil -addstore -f Root ca.crt`), Linux (`update-ca-certificates`), Firefox (its own store, or `security.enterprise_roots.enabled`). CLI clients: `curl --cacert ca.crt`, `NODE_EXTRA_CA_CERTS=ca.crt`.
+- **DNS.** Give the server a fixed IP, then add a local DNS record for the name (UniFi: Settings, Policy Table or Routing, DNS Records; most routers have an equivalent). Secure DNS and iCloud Private Relay can bypass local DNS: check that the name resolves on each device.
+- The service answers only the host names in `origin` (plus `localhost`); another `Host` header gets 421 (DNS rebinding protection). More names: `allowedHosts`. HSTS is sent over https.
+
+### The `auth` block
+
+Add to `config.json` (all optional except what you want to turn on):
+
+```json
+{
+  "auth": {
+    "origin": "https://ai-switch.home.arpa:8765",
+    "tls": { "cert": "/data/tls/server.crt", "key": "/data/tls/server.key" },
+    "legacyToken": "auto"
+  }
+}
+```
+
+Other keys: `dataDir` (default `/data`), `issuer` (name shown in authenticator apps), `passkeys` (set `false` for password and code only, which also works without a host name), `rpId`, `allowedHosts`, `session` (`idleMinutes`, `absoluteDays`, `stepUpMinutes`) and `lockout` (`maxFailures`, `baseSeconds`, `maxMinutes`). Without `tls` the service speaks plain http (fine on `localhost`, not for passkeys elsewhere).
 
 ## Models
 
@@ -181,7 +276,8 @@ DEPLOY_HOST=user@<server> [SSH_KEY=...] [KNOWN_HOSTS=...] scripts/deploy.sh
 
 Uploads the source, builds the image on the server, creates `.env` with a random token on first run, keeps an existing
 `config.json`, and (re)starts the container: non-root, read-only filesystem, all capabilities dropped, Docker socket
-mounted with the socket's group id, `--restart unless-stopped`.
+mounted with the socket's group id, `--restart unless-stopped`. `TLS_DIR=./tls` installs the certificate from `scripts/make-ca.sh`
+(see [HTTPS](#https-and-the-private-ca)); the data folder (`~/ai-switch/data`: accounts, master key, TLS key) is handed to the service user.
 
 ## Develop
 
@@ -191,7 +287,12 @@ pnpm test        # vitest: unit + HTTP + MCP end-to-end (fake Docker socket)
 pnpm typecheck
 AI_SWITCH_TOKEN=dev-token-0123456789 AI_SWITCH_CONFIG=config/config.json pnpm dev
 pnpm demo        # same UI with simulated containers, no Docker needed (token demo-token-0123456789, port 8799)
+DEMO_AUTH=1 pnpm demo   # ... with accounts: prints a setup link for the first administrator (http://localhost only)
+pnpm build && NODE_PATH=$(npm root -g) CHROMIUM_PATH=/usr/bin/chromium node scripts/e2e-auth.mjs
+                 # browser test of sign-in, passkeys (virtual authenticator), tokens, OAuth consent and a11y; needs Playwright, axe-core
 ```
+
+The `auth-*` screenshots come from the same run: `E2E_DOCS_DIR=docs/screenshots node scripts/e2e-auth.mjs`.
 
 Logo (`docs/logo.svg`), banner, social preview and the screenshots above are generated from the demo server:
 
@@ -205,11 +306,11 @@ pnpm 12 needs `allowBuilds` (see `pnpm-workspace.yaml`) for esbuild.
 
 ## Security notes
 
-- Whoever has the token can stop and start the listed containers. The Docker socket is root-equivalent, which is why the
+- Whoever can sign in as an operator or admin can stop and start the listed containers. The Docker socket is root-equivalent, which is why the
   service exposes only fixed operations on names from the config and never passes user input to Docker beyond a validated name.
-- The service speaks plain HTTP. Keep it on the LAN, or put a TLS reverse proxy in front before exposing it further:
-  the token travels in the `Authorization` header.
-- Failed logins are rate limited per address (10 per minute).
+- Without `auth.tls` the service speaks plain HTTP and credentials travel in the clear: keep that to `localhost` or a trusted LAN. With accounts configured, use https (see [HTTPS](#https-and-the-private-ca)); the service is meant for a home or office LAN, not the open internet.
+- Failed credentials are rate limited per address (10 per minute), accounts lock after repeated wrong guesses, and every sign-in, denial and change is in the [audit log](#audit-log).
+- The accounts database, its master key (which encrypts the one-time-code secrets) and the TLS key live in `/data`, readable only by the service user. Back up the master key with the database: without it the one-time-code secrets cannot be read.
 - The service can write to the model folders and the preset file, and download from Hugging Face on request. Downloads are limited to allow-listed hosts and folders (see [Models](#models)), but a token holder can still fill the disk up to the `minFreeGiB` reserve.
 - Both managed containers have `--restart unless-stopped`: after a reboot Docker may start both. Run
   `docker update --restart=no comfy llama` if you want ai-switch to be the only thing that decides.
