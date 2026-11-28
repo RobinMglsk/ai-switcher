@@ -1,5 +1,8 @@
+import { dirname } from "node:path";
 import type { ModelsConfig } from "../config.js";
 import { AppError, type ServiceManager } from "../service.js";
+import { BenchService, type BenchJob, type BenchState } from "./bench.js";
+import { readLoaded, requestLoad, type LoadedState } from "./loaded.js";
 import { DownloadManager, type DownloadJob, type DownloadRequest } from "./download.js";
 import { PresetService, type PresetsState } from "./presets.js";
 import { ModelStore, type ModelFile, type Space } from "./store.js";
@@ -21,6 +24,18 @@ export interface Overview {
   hasToken: boolean;
 }
 
+const READY_MS = 5 * 60_000;
+const LOAD_POLLS = 60;
+
+export interface LoadResult extends LoadedState {
+  preset: string;
+  /** switched: llama was off and mode was changed; restarted: container restarted; kept: left running */
+  action: "switched" | "restarted" | "kept";
+  /** The router was asked to load the preset (false for a server without that endpoint) */
+  requested: boolean;
+  wanted: { model: string | null; ctx: number | null };
+}
+
 export interface ModelServiceOptions {
   config: ModelsConfig;
   manager: ServiceManager;
@@ -30,13 +45,18 @@ export interface ModelServiceOptions {
   allowInsecure?: boolean;
   fetchFn?: typeof fetch;
   stallMs?: number;
+  benchTimeoutMs?: number;
+  /** Tests only: replaces the one-second wait between checks */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export class ModelService {
   readonly stores: Map<string, ModelStore>;
   readonly downloads: DownloadManager;
   readonly presets: PresetService | undefined;
+  readonly bench: BenchService | undefined;
   private readonly env: NodeJS.ProcessEnv;
+  private loading: string | null = null;
 
   constructor(private readonly opts: ModelServiceOptions) {
     const { config } = opts;
@@ -55,6 +75,18 @@ export class ModelService {
     if (config.presets) {
       const store = this.stores.get(config.presets.store);
       if (store) this.presets = new PresetService(config.presets, store);
+    }
+    const presets = this.presets;
+    if (presets) {
+      const pc = presets.cfg;
+      this.bench = new BenchService({
+        file: pc.benchFile ?? (pc.backupDir ? `${dirname(pc.backupDir)}/bench.json` : undefined),
+        baseUrl: () => opts.manager.endpoint(pc.service),
+        isRunning: async () => (await opts.manager.status()).containers.find((c) => c.name === pc.service)?.state === "running",
+        settingsOf: (n) => presets.settingsOf(n),
+        fetchFn: opts.fetchFn,
+        timeoutMs: opts.benchTimeoutMs,
+      });
     }
   }
 
@@ -118,6 +150,20 @@ export class ModelService {
     return store.delete(path);
   }
 
+  async benchState(): Promise<BenchState> {
+    return this.requireBench().state();
+  }
+
+  async startBench(name: string): Promise<BenchJob> {
+    if (this.loading) throw new AppError(`"${this.loading}" is being loaded: wait for it before benchmarking`, 409);
+    return this.requireBench().start(name);
+  }
+
+  private requireBench(): BenchService {
+    if (!this.bench) throw new AppError("llama.cpp presets are not configured", 404);
+    return this.bench;
+  }
+
   async presetState(): Promise<PresetsState> {
     return this.requirePresets().state();
   }
@@ -134,7 +180,73 @@ export class ModelService {
 
   async removePreset(name: string, opts: { restart?: boolean } = {}): Promise<{ state: PresetsState; restarted: boolean }> {
     const state = await this.requirePresets().remove(name);
+    await this.bench?.forget(name).catch(() => undefined);
     return { state, restarted: opts.restart ? await this.restartService() : false };
+  }
+
+  /** What llama.cpp has in memory right now, with context sizes */
+  async loaded(): Promise<LoadedState> {
+    const presets = this.requirePresets();
+    const c = (await this.opts.manager.status()).containers.find((x) => x.name === presets.cfg.service);
+    if (c?.state !== "running") return { reachable: false, router: false, loaded: [] };
+    return readLoaded(this.opts.manager.endpoint(presets.cfg.service), (n) => presets.settingsOf(n), this.opts.fetchFn);
+  }
+
+  /**
+   * Makes llama.cpp serve a preset: switches to the mode that runs it if needed (a fresh start reads the preset
+   * file), otherwise restarts it, waits until it answers, loads the preset and reports what is loaded.
+   */
+  async loadPreset(name: string, opts: { restart?: boolean } = {}): Promise<LoadResult> {
+    if (this.loading) throw new AppError(`already loading "${this.loading}", wait for it to finish`, 409);
+    if ((await this.bench?.state())?.job?.status === "running") throw new AppError("a benchmark is running: loading now would restart llama.cpp under it", 409);
+    this.loading = name;
+    try {
+      return await this.doLoad(name, opts);
+    } finally {
+      this.loading = null;
+    }
+  }
+
+  private async doLoad(name: string, opts: { restart?: boolean }): Promise<LoadResult> {
+    const presets = this.requirePresets();
+    const service = presets.cfg.service;
+    const view = (await presets.state()).presets.find((p) => p.name === name);
+    if (!view) throw new AppError(`preset "${name}" does not exist`, 404);
+    if (view.problems.length) throw new AppError(`preset "${name}" cannot load: ${view.problems.join("; ")}`, 409);
+    const manager = this.opts.manager;
+    const c = (await manager.status()).containers.find((x) => x.name === service);
+    let action: LoadResult["action"];
+    let ready: boolean;
+    if (c?.state === "running") {
+      if (opts.restart !== false) {
+        await manager.containerAction(service, "restart");
+        action = "restarted";
+      } else action = "kept";
+      ready = await manager.waitUntilReady(service, READY_MS);
+    } else {
+      const mode = manager.modeStarting(service);
+      if (!mode) throw new AppError(`no mode starts "${service}", start it by hand`, 409);
+      ready = (await manager.switchMode(mode, { waitReadyMs: READY_MS })).timedOut !== true;
+      action = "switched";
+    }
+    if (!ready) throw new AppError(`${service} did not become ready within ${READY_MS / 1000} s, check its logs`, 504);
+    const base = manager.endpoint(service);
+    let requested = false;
+    if (base) {
+      try {
+        requested = await requestLoad(base, name, this.opts.fetchFn);
+      } catch (e) {
+        throw new AppError(e instanceof Error ? e.message : String(e), 502);
+      }
+    }
+    // the router may answer before the model is in memory: give it a moment to show up
+    let state = await this.loaded();
+    for (let i = 0; requested && state.router && !state.loaded.some((m) => m.id === name) && i < LOAD_POLLS; i++) {
+      await (this.opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(1000);
+      state = await this.loaded();
+    }
+    const settings = await presets.settingsOf(name);
+    return { preset: name, action, requested, ...state, wanted: { model: settings.model ?? null, ctx: Number(settings.c) > 0 ? Number(settings.c) : null } };
   }
 
   /** Restarts the llama container so it re-reads the preset file, but only if it is running. */

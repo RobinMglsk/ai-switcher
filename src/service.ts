@@ -86,6 +86,13 @@ export class ServiceManager {
     return this.config.containers.map((c) => c.name);
   }
 
+  /** Origin (scheme, host, port) the service answers on from here, taken from its health or public url */
+  endpoint(name: string): string | undefined {
+    const c = this.container(name);
+    const u = c.healthUrl ?? c.url;
+    return u ? new URL(u).origin : undefined;
+  }
+
   private container(name: string): ContainerConfig {
     const c = this.config.containers.find((x) => x.name === name);
     if (!c) throw new AppError(`unknown container "${name}" (managed: ${this.containerNames.join(", ")})`, 404);
@@ -142,6 +149,16 @@ export class ServiceManager {
       const msg = failed.map((f) => (f.reason instanceof Error ? f.reason.message : String(f.reason))).join("; ");
       throw new AppError(msg, 502);
     }
+  }
+
+  /** Mode that starts this container (preferring one that stops nothing else than the other services), or null */
+  modeStarting(name: string): string | null {
+    return Object.entries(this.config.modes).find(([, m]) => m.start.length === 1 && m.start[0] === name)?.[0] ?? null;
+  }
+
+  /** Waits until the health url of these containers answers; false on timeout */
+  waitUntilReady(name: string, timeoutMs: number): Promise<boolean> {
+    return this.waitReady([name], timeoutMs);
   }
 
   private async waitReady(names: string[], timeoutMs: number): Promise<boolean> {
