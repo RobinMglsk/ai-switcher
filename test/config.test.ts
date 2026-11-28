@@ -65,7 +65,7 @@ describe("config", () => {
     it("is optional and defaults the data directory", () => {
       expect(parseConfig(testConfig).auth).toBeUndefined();
       expect(parseConfig({ ...testConfig, auth: {} }).auth).toEqual({
-        dataDir: "/data", issuer: "AI Switch", legacyToken: "auto", passkeys: true,
+        dataDir: "/data", allowedHosts: [], issuer: "AI Switch", legacyToken: "auto", passkeys: true,
         session: { idleMinutes: 480, absoluteDays: 7, stepUpMinutes: 10 },
         lockout: { maxFailures: 5, baseSeconds: 30, maxMinutes: 15 },
       });

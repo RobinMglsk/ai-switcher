@@ -90,7 +90,12 @@ const authSchema = z.object({
     .default({ maxFailures: 5, baseSeconds: 30, maxMinutes: 15 }),
   /** auto: the shared token stops working once the first administrator has enrolled. on / off: keep it / never allow it */
   legacyToken: z.enum(["auto", "on", "off"]).default("auto"),
+  /** Serve https with this certificate and key (made by scripts/make-ca.sh). Without it the service speaks plain http */
+  tls: z.object({ cert: absolute, key: absolute }).optional(),
+  /** Host names the service answers to, besides the origin's own and localhost. Anything else gets 421: it blocks DNS rebinding */
+  allowedHosts: z.array(z.string().min(1).max(253).transform((h) => h.toLowerCase())).max(20).default([]),
 }).superRefine((a, ctx) => {
+  if (a.tls && !a.origin?.startsWith("https://")) ctx.addIssue({ code: "custom", path: ["origin"], message: "tls needs an https origin" });
   if (!a.origin || !a.passkeys) return;
   const url = new URL(a.origin);
   const host = url.hostname.replace(/^\[|\]$/g, "");

@@ -40,6 +40,10 @@ export interface AppOptions {
   audit?: AuditLog;
   /** Users, sessions, password + one-time code sign-in and enrollment. Without it only the shared token exists */
   accounts?: AccountsSetup;
+  /** Serve https. The key and certificate are read by the caller */
+  tls?: { key: Buffer; cert: Buffer };
+  /** Host names (without port) the service answers to; any other Host header gets 421 (DNS rebinding). Unset: no check */
+  allowedHosts?: string[];
 }
 
 export interface AccountsSetup {
@@ -162,7 +166,16 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   }
   const { manager, token } = opts;
   const limiter = opts.limiter ?? new FailureLimiter();
-  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 1_000_000 });
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 1_000_000, ...(opts.tls ? { https: { ...opts.tls, minVersion: "TLSv1.2" as const } } : {}) }) as unknown as FastifyInstance;
+
+  // A browser that was tricked into sending a request to this box under an attacker's name (DNS rebinding) sends that name as Host.
+  const allowedHosts = opts.allowedHosts ? new Set(opts.allowedHosts.map((h) => h.toLowerCase())) : undefined;
+  if (allowedHosts) {
+    app.addHook("onRequest", async (req, reply) => {
+      const host = (req.headers.host ?? "").toLowerCase().replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+      if (!allowedHosts.has(host)) return reply.code(421).send({ error: "this host name is not served here" });
+    });
+  }
 
   // OAuth token and registration requests are form-encoded (RFC 6749); a repeated field is an error, not "last one wins"
   app.addContentTypeParser("application/x-www-form-urlencoded", { parseAs: "string" }, (_req, body, done) => {
@@ -188,6 +201,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   });
 
   app.addHook("onSend", async (_req, reply) => {
+    if (opts.tls) reply.header("strict-transport-security", "max-age=15552000"); // 180 days, this host only
     reply.header("x-content-type-options", "nosniff");
     reply.header("referrer-policy", "no-referrer");
     if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");

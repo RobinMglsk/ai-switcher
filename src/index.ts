@@ -1,3 +1,5 @@
+import { X509Certificate } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildApp, type AccountsSetup } from "./app.js";
 import { AuditLog } from "./auth/audit.js";
@@ -39,5 +41,16 @@ if (config.auth) {
   };
 }
 
-const app = buildApp({ manager, models, audit, accounts, token, publicDir, logger: true });
+let tls: { key: Buffer; cert: Buffer } | undefined;
+let allowedHosts: string[] | undefined;
+if (config.auth?.tls) {
+  tls = { key: readFileSync(config.auth.tls.key), cert: readFileSync(config.auth.tls.cert) };
+  const cert = new X509Certificate(tls.cert);
+  const daysLeft = Math.floor((new Date(cert.validTo).getTime() - Date.now()) / 86_400_000);
+  if (daysLeft < 0) throw new Error(`the TLS certificate expired on ${cert.validTo}: make a new one with scripts/make-ca.sh`);
+  if (daysLeft < 30) console.warn(`warning: the TLS certificate expires in ${daysLeft} days (${cert.validTo})`);
+}
+if (config.auth?.origin) allowedHosts = [new URL(config.auth.origin).hostname.replace(/^\[|\]$/g, ""), "localhost", "127.0.0.1", "::1", ...config.auth.allowedHosts];
+
+const app = buildApp({ manager, models, audit, accounts, token, publicDir, logger: true, tls, allowedHosts });
 await app.listen({ port, host });
