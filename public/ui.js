@@ -1,3 +1,4 @@
+import { qrSvg } from "/qr.js";
 // Small DOM helpers shared by app.js and models.js. Everything is built with createElement/textContent, never innerHTML.
 export const GIB = 1024 ** 3;
 export const MIB = 1024 ** 2;
@@ -86,4 +87,11 @@ export function secretBox(text, { label = "copy" } = {}) {
   const pre = el("pre", { class: "secret", tabindex: "0" });
   pre.textContent = text;
   return el("div", { class: "secret-box" }, pre, copy);
+}
+
+/** The authenticator setup link as a QR code (drawn locally, nothing leaves the page); empty if it cannot be encoded. */
+export function qrBox(text) {
+  try {
+    return el("div", { class: "qr-box" }, qrSvg(text, { scale: 5, label: "QR code with the authenticator setup key" }), el("p", { class: "note" }, "Scan with an authenticator app, or copy the key."));
+  } catch { return null; }
 }

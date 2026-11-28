@@ -1,4 +1,4 @@
-import { confirmButton, el, field, fmtAgo, fmtTime, secretBox } from "/ui.js";
+import { confirmButton, el, field, fmtAgo, fmtTime, qrBox, secretBox } from "/ui.js";
 import { createPasskey, passkeysSupported } from "/webauthn.js";
 import { recoveryCodesView } from "/auth.js";
 
@@ -69,7 +69,7 @@ export function createAccount({ ctx }) {
       form.addEventListener("submit", (e) => { e.preventDefault(); act(async () => {
         const start = await ctx.api("/api/account/password-login/start", "POST", { password: pass.input.value });
         const code = field("one-time code from your app", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", required: true, maxlength: 12 });
-        const fin = el("form", { class: "stack" }, el("p", { class: "note" }, "Add this key to an authenticator app, then type the code."), secretBox(start.secret, { label: "copy key" }), code.row, el("button", { type: "submit", class: "btn btn-primary" }, "Finish"));
+        const fin = el("form", { class: "stack" }, el("p", { class: "note" }, "Add this key to an authenticator app, then type the code."), qrBox(start.otpauthUrl), secretBox(start.secret, { label: "copy key" }), code.row, el("button", { type: "submit", class: "btn btn-primary" }, "Finish"));
         fin.addEventListener("submit", (ev) => { ev.preventDefault(); act(async () => {
           const r = await ctx.api("/api/account/password-login/finish", "POST", { code: code.input.value.replace(/\s/g, "") });
           revealed = section("Recovery codes", "shown once", recoveryCodesView(r.recoveryCodes, () => { revealed = null; load(); }));
