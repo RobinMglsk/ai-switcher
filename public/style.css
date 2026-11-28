@@ -261,3 +261,12 @@ input[type="checkbox"] { min-width: 0; flex: none; padding: 0; }
 .stack .stack { gap: 12px; }
 .alert[data-kind="ok"] { border-left-color: var(--success); }
 .alert[data-kind="ok"] strong { color: var(--success); }
+
+.bench { margin: 12px 0 4px; padding: 10px 0; border-top: 1px dashed var(--border-strong); border-bottom: 1px dashed var(--border-strong); font: 400 .8rem var(--mono); }
+.bench-line { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.bench-line .label { margin: 0; }
+.bench-line .btn { margin-left: auto; padding: 6px 12px; }
+.bench summary { cursor: pointer; margin-top: 8px; color: var(--muted, inherit); }
+.bench-history li::before { content: ""; }
+.bench-table { width: 100%; border-collapse: collapse; font: 400 .8rem var(--mono); }
+.bench-table th, .bench-table td { text-align: left; padding: 6px 10px 6px 0; border-bottom: 1px dashed var(--border-strong); }

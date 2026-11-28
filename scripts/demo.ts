@@ -232,6 +232,14 @@ const models = new ModelService({
   env: { HF_TOKEN: "demo" },
   baseUrl: `http://127.0.0.1:${(fakeHf.address() as AddressInfo).port}`,
   allowInsecure: true,
+  // a pretend llama.cpp: slower for the bigger quants, answers after a short pause
+  fetchFn: async (_url, init) => {
+    await new Promise((r) => setTimeout(r, 600));
+    const name = String(JSON.parse(String(init?.body)).model);
+    const gen = /120b/.test(name) ? 11.8 : /27b|qwen/i.test(name) ? 18.4 : 62.3;
+    return new Response(JSON.stringify({ timings: { prompt_n: 88, prompt_per_second: gen * 21, predicted_n: 128, predicted_per_second: gen + Math.random() } }), { headers: { "content-type": "application/json" } });
+  },
+  benchTimeoutMs: 10_000,
 });
 
 const token = process.env.AI_SWITCH_TOKEN ?? "demo-token-0123456789";

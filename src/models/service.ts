@@ -1,5 +1,7 @@
+import { dirname } from "node:path";
 import type { ModelsConfig } from "../config.js";
 import { AppError, type ServiceManager } from "../service.js";
+import { BenchService, type BenchJob, type BenchState } from "./bench.js";
 import { DownloadManager, type DownloadJob, type DownloadRequest } from "./download.js";
 import { PresetService, type PresetsState } from "./presets.js";
 import { ModelStore, type ModelFile, type Space } from "./store.js";
@@ -30,12 +32,14 @@ export interface ModelServiceOptions {
   allowInsecure?: boolean;
   fetchFn?: typeof fetch;
   stallMs?: number;
+  benchTimeoutMs?: number;
 }
 
 export class ModelService {
   readonly stores: Map<string, ModelStore>;
   readonly downloads: DownloadManager;
   readonly presets: PresetService | undefined;
+  readonly bench: BenchService | undefined;
   private readonly env: NodeJS.ProcessEnv;
 
   constructor(private readonly opts: ModelServiceOptions) {
@@ -55,6 +59,18 @@ export class ModelService {
     if (config.presets) {
       const store = this.stores.get(config.presets.store);
       if (store) this.presets = new PresetService(config.presets, store);
+    }
+    const presets = this.presets;
+    if (presets) {
+      const pc = presets.cfg;
+      this.bench = new BenchService({
+        file: pc.benchFile ?? (pc.backupDir ? `${dirname(pc.backupDir)}/bench.json` : undefined),
+        baseUrl: () => opts.manager.endpoint(pc.service),
+        isRunning: async () => (await opts.manager.status()).containers.find((c) => c.name === pc.service)?.state === "running",
+        settingsOf: (n) => presets.settingsOf(n),
+        fetchFn: opts.fetchFn,
+        timeoutMs: opts.benchTimeoutMs,
+      });
     }
   }
 
@@ -117,6 +133,19 @@ export class ModelService {
     return store.delete(path);
   }
 
+  async benchState(): Promise<BenchState> {
+    return this.requireBench().state();
+  }
+
+  async startBench(name: string): Promise<BenchJob> {
+    return this.requireBench().start(name);
+  }
+
+  private requireBench(): BenchService {
+    if (!this.bench) throw new AppError("llama.cpp presets are not configured", 404);
+    return this.bench;
+  }
+
   async presetState(): Promise<PresetsState> {
     return this.requirePresets().state();
   }
@@ -133,6 +162,7 @@ export class ModelService {
 
   async removePreset(name: string, opts: { restart?: boolean } = {}): Promise<{ state: PresetsState; restarted: boolean }> {
     const state = await this.requirePresets().remove(name);
+    await this.bench?.forget(name).catch(() => undefined);
     return { state, restarted: opts.restart ? await this.restartService() : false };
   }
 

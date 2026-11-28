@@ -420,6 +420,10 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     });
 
     app.get("/api/models/presets", needs("presets.read"), async () => models.presetState());
+    app.get("/api/models/bench", needs("presets.read"), async () => models.benchState());
+    app.post<{ Params: { name: string } }>("/api/models/presets/:name/bench", needs("services.control", (req) => ({ action: "preset.bench", target: str(paramsOf(req).name, 80) })), async (req, reply) =>
+      reply.code(202).send(await models.startBench(req.params.name)),
+    );
     app.post("/api/models/presets", needs("presets.write", (req) => ({ action: "preset.create", target: str(bodyOf(req).name, 80), detail: { keys: keysOf(bodyOf(req).entries), restart: bodyOf(req).restart === true } })), async (req, reply) => {
       const b = parseBody(createPresetBody, req.body);
       return reply.code(201).send(await models.createPreset(b.name, b.entries, { restart: b.restart }));

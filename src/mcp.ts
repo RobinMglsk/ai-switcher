@@ -260,6 +260,29 @@ function registerModelTools(define: Define, models: ModelService): void {
   );
 
   define(
+    "get_benchmarks",
+    {
+      description: "Tokens-per-second benchmark results per llama.cpp preset (newest first, with the settings and quantisation measured) and the benchmark that is running now, if any.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    "presets.read",
+    async () => models.benchState(),
+  );
+
+  define(
+    "benchmark_preset",
+    {
+      description:
+        "Start a tokens-per-second benchmark of a preset in the background (a fixed short prompt, one warm-up and three measured runs; the first call loads the model, so it can take minutes). llama.cpp must be running. Read the outcome with get_benchmarks.",
+      inputSchema: { name: z.string() },
+    },
+    "services.control",
+    async ({ name }) => models.startBench(name),
+    ({ name }) => ({ action: "preset.bench", target: name, detail: { via: "mcp" } }),
+  );
+
+  define(
     "save_preset",
     {
       description: "Replace the keys of an existing llama.cpp preset (name * edits the defaults). Keys not listed are removed. A backup is kept. restart=true restarts llama.cpp (only if it runs) so the change applies.",

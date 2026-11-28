@@ -15,6 +15,8 @@ export function createModels({ api }) {
   let overview = null;
   let presets = null;
   let presetsError = "";
+  let bench = { results: {}, job: null };
+  let benchTimer = null;
   let pollTimer = null;
   let visible = false;
   let busy = false;
@@ -50,6 +52,8 @@ export function createModels({ api }) {
     if (overview.presets.enabled) {
       try {
         presets = await api("/api/models/presets");
+        bench = await api("/api/models/bench");
+        watchBench();
       } catch (e) {
         if (e.message === "auth") throw e;
         presetsError = e.message;
@@ -192,6 +196,68 @@ export function createModels({ api }) {
     }));
   }
 
+  // ---- benchmarks ----
+  const fmtTps = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
+  const fmtWhen = (iso) => new Date(iso).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+  const ctxOf = (r) => r.settings.c ?? r.settings["ctx-size"] ?? "default";
+
+  /** Poll while a benchmark runs, redraw the presets when it ends */
+  function watchBench() {
+    clearTimeout(benchTimer);
+    if (!visible || bench.job?.status !== "running") return;
+    benchTimer = setTimeout(async () => {
+      try {
+        const was = bench.job;
+        bench = await api("/api/models/bench");
+        if (bench.job?.status !== "running") {
+          renderPresets();
+          if (bench.job?.status === "failed") say(`benchmark of ${was.preset} failed: ${bench.job.error}`, "error");
+          else say(`benchmark of ${was.preset} done`, "ok");
+        }
+      } catch (e) {
+        if (e.message === "auth") return;
+      }
+      watchBench();
+    }, 2000);
+  }
+
+  function benchBlock(name, entries) {
+    const list = bench.results[name] ?? [];
+    const running = bench.job?.status === "running";
+    const mine = running && bench.job.preset === name;
+    const latest = list[0];
+    const merged = JSON.stringify(Object.entries({ ...presets.defaults, ...entries }).sort());
+    const stale = latest && JSON.stringify(Object.entries(latest.settings).sort()) !== merged;
+    const start = () => act(`starting benchmark of ${name}...`, async () => {
+      bench = { ...bench, job: await api(`/api/models/presets/${encodeURIComponent(name)}/bench`, "POST") };
+      renderPresets();
+      watchBench();
+      return "";
+    });
+    return el("div", { class: "bench", "aria-label": `benchmark ${name}` },
+      el("div", { class: "bench-line" },
+        el("span", { class: "label" }, "speed"),
+        mine ? el("span", { class: "host", role: "status" }, "measuring... the first request loads the model, this can take a few minutes")
+          : latest ? el("span", {}, el("strong", {}, `${fmtTps(latest.generationTps)} tok/s`), ` generation · ${fmtTps(latest.promptTps)} tok/s prompt · ${latest.quant ?? "quant ?"} · ctx ${ctxOf(latest)} · ${fmtWhen(latest.at)}`)
+          : el("span", { class: "host" }, "not measured yet"),
+        stale ? el("span", { class: "badge failed" }, "preset changed since") : null,
+        el("button", { type: "button", class: "btn btn-ghost", disabled: running || !overview.presets.running, title: overview.presets.running ? "" : "llama.cpp is not running", onclick: start }, list.length ? "Run again" : "Benchmark")),
+      list.length > 1 ? el("details", {}, el("summary", {}, `history (${list.length})`),
+        el("ul", { class: "problems bench-history" }, ...list.map((r) => el("li", {}, `${fmtWhen(r.at)}: ${fmtTps(r.generationTps)} tok/s generation, ${fmtTps(r.promptTps)} prompt, ${r.quant ?? "?"}, ctx ${ctxOf(r)}`)))) : null);
+  }
+
+  /** All measured presets side by side, fastest first, so quants and context sizes can be compared */
+  function benchTable() {
+    const rows = presets.presets.map((p) => ({ name: p.name, r: bench.results[p.name]?.[0] })).filter((x) => x.r).sort((a, b) => b.r.generationTps - a.r.generationTps);
+    if (rows.length < 2) return null;
+    const th = (t) => el("th", { scope: "col" }, t);
+    return el("article", { class: "card", "aria-label": "benchmark comparison" },
+      el("div", { class: "card-head" }, el("h3", { class: "card-title" }, "speed comparison"), el("span", { class: "host" }, "latest run per preset")),
+      el("table", { class: "bench-table" },
+        el("thead", {}, el("tr", {}, th("preset"), th("quant"), th("ctx"), th("generation tok/s"), th("prompt tok/s"), th("measured"))),
+        el("tbody", {}, ...rows.map(({ name, r }) => el("tr", {}, el("td", {}, name), el("td", {}, r.quant ?? "?"), el("td", {}, ctxOf(r)), el("td", {}, fmtTps(r.generationTps)), el("td", {}, fmtTps(r.promptTps)), el("td", {}, fmtWhen(r.at)))))));
+  }
+
   // ---- presets ----
   function keyOrder(entries) {
     const keys = Object.keys(entries);
@@ -243,6 +309,7 @@ export function createModels({ api }) {
       el("div", { class: "card-head" }, el("h3", { class: isDefaults ? "card-title" : "card-title ident" }, isDefaults ? "defaults" : name, isDefaults ? el("span", { class: "host" }, "applies to every preset") : null),
         problems.length ? el("span", { class: "badge failed" }, el("i", { class: "dot" }), `${problems.length} problem${problems.length > 1 ? "s" : ""}`) : el("span", { class: "badge ready" }, el("i", { class: "dot" }), "ok")),
       problems.length ? el("ul", { class: "problems" }, ...problems.map((p) => el("li", {}, p))) : null,
+      isDefaults ? null : benchBlock(name, entries),
       rows,
       el("div", { class: "kv add" }, addKey, addVal, addBtn),
       el("div", { class: "actions" },
@@ -289,7 +356,7 @@ export function createModels({ api }) {
       ? el("div", { class: "alert", "data-kind": "error", role: "alert" }, el("strong", {}, "read only"), "ai-switch cannot write the preset file. Give the user it runs as write access to it (the file, not only its folder), then reload.")
       : null;
     $("model-paths").replaceChildren(...presets.modelPaths.map((p) => el("option", { value: p })));
-    box.replaceChildren(...[hint, presetCard({ name: "*", entries: presets.defaults, problems: [] }, { isDefaults: true }), ...presets.presets.map((p) => presetCard(p)), newPresetCard()].filter(Boolean));
+    box.replaceChildren(...[hint, benchTable(), presetCard({ name: "*", entries: presets.defaults, problems: [] }, { isDefaults: true }), ...presets.presets.map((p) => presetCard(p)), newPresetCard()].filter(Boolean));
   }
 
   function render() {
@@ -322,12 +389,15 @@ export function createModels({ api }) {
     hide() {
       visible = false;
       clearTimeout(pollTimer);
+      clearTimeout(benchTimer);
     },
     reset() {
       visible = false;
       clearTimeout(pollTimer);
+      clearTimeout(benchTimer);
       overview = null;
       presets = null;
+      bench = { results: {}, job: null };
       for (const id of ["storage", "downloads", "installed", "presets", "dl-form", "model-paths"]) $(id)?.replaceChildren();
       say("");
     },
