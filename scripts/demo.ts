@@ -232,8 +232,26 @@ const models = new ModelService({
   env: { HF_TOKEN: "demo" },
   baseUrl: `http://127.0.0.1:${(fakeHf.address() as AddressInfo).port}`,
   allowInsecure: true,
+  // a pretend llama.cpp: slower for the bigger quants, answers after a short pause
+  fetchFn: async (url, init) => {
+    const u = new URL(String(url));
+    const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { "content-type": "application/json" } });
+    if (u.pathname === "/models") return json({ data: demoLoaded ? [{ id: demoLoaded, status: { value: "loaded" } }] : [] });
+    if (u.pathname === "/props") return json({ default_generation_settings: { n_ctx: 32768 } });
+    if (u.pathname === "/models/load") { // demo only: pretend loading takes a moment
+      await new Promise((r) => setTimeout(r, 800));
+      demoLoaded = String(JSON.parse(String(init?.body)).model);
+      return new Response("{}", { headers: { "content-type": "application/json" } });
+    }
+    await new Promise((r) => setTimeout(r, 600));
+    const name = String(JSON.parse(String(init?.body)).model);
+    const gen = /120b/.test(name) ? 11.8 : /27b|qwen/i.test(name) ? 18.4 : 62.3;
+    return new Response(JSON.stringify({ timings: { prompt_n: 88, prompt_per_second: gen * 21, predicted_n: 128, predicted_per_second: gen + Math.random() } }), { headers: { "content-type": "application/json" } });
+  },
+  benchTimeoutMs: 10_000,
 });
 
+let demoLoaded = "";
 const token = process.env.AI_SWITCH_TOKEN ?? "demo-token-0123456789";
 const port = Number(process.env.PORT ?? 8799);
 

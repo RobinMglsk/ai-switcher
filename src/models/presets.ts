@@ -93,6 +93,14 @@ export class PresetService {
     };
   }
 
+  /** The preset's keys with the defaults ([*]) merged in, as llama.cpp sees them */
+  async settingsOf(name: string): Promise<Record<string, string>> {
+    const doc = await this.read();
+    const entries = name === "*" ? undefined : doc.get(name);
+    if (!entries) throw new AppError(`preset "${name}" does not exist`, 404);
+    return { ...(doc.get("*") ?? {}), ...entries };
+  }
+
   /** Preset name -> the container paths it uses (for "in use" markers and delete protection) */
   async usage(): Promise<Map<string, string[]>> {
     const used = new Map<string, string[]>();

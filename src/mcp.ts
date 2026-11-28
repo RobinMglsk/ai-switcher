@@ -260,6 +260,53 @@ function registerModelTools(define: Define, models: ModelService): void {
   );
 
   define(
+    "get_loaded_model",
+    {
+      description: "What llama.cpp has in memory right now: the loaded preset(s) or model with context size, and whether llama.cpp is reachable.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    "presets.read",
+    async () => models.loaded(),
+  );
+
+  define(
+    "load_preset",
+    {
+      description:
+        "Make llama.cpp serve a preset: switches to llama mode if it is off (this stops ComfyUI), otherwise restarts llama.cpp (restart=false keeps it running), waits until it is ready, loads the preset and returns the loaded model and context size. Can take minutes for a big model.",
+      inputSchema: { name: z.string(), restart: z.boolean().default(true) },
+      annotations: { destructiveHint: true },
+    },
+    "services.control",
+    async ({ name, restart }) => models.loadPreset(name, { restart }),
+    ({ name, restart }) => ({ action: "preset.load", target: name, detail: { restart, via: "mcp" } }),
+  );
+
+  define(
+    "get_benchmarks",
+    {
+      description: "Tokens-per-second benchmark results per llama.cpp preset (newest first, with the settings and quantisation measured) and the benchmark that is running now, if any.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    "presets.read",
+    async () => models.benchState(),
+  );
+
+  define(
+    "benchmark_preset",
+    {
+      description:
+        "Start a tokens-per-second benchmark of a preset in the background (a fixed short prompt, one warm-up and three measured runs; the first call loads the model, so it can take minutes). llama.cpp must be running. Read the outcome with get_benchmarks.",
+      inputSchema: { name: z.string() },
+    },
+    "services.control",
+    async ({ name }) => models.startBench(name),
+    ({ name }) => ({ action: "preset.bench", target: name, detail: { via: "mcp" } }),
+  );
+
+  define(
     "save_preset",
     {
       description: "Replace the keys of an existing llama.cpp preset (name * edits the defaults). Keys not listed are removed. A backup is kept. restart=true restarts llama.cpp (only if it runs) so the change applies.",
