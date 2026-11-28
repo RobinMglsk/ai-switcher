@@ -113,6 +113,21 @@ describe("ModelStore.delete", () => {
     expect(existsSync(target)).toBe(true);
   });
 
+  it("refuses to delete through a folder that is a symlink out of the store", async () => {
+    const target = join(outside, "secret.gguf");
+    writeFileSync(target, "precious");
+    symlinkSync(outside, join(root, "linkdir"));
+    await expect(store.delete("linkdir/secret.gguf")).rejects.toMatchObject({ statusCode: 400 });
+    expect(existsSync(target)).toBe(true);
+  });
+
+  it("keeps the real model file when an alias link to it is deleted", async () => {
+    const real = write("real.gguf", 5);
+    symlinkSync(real, join(root, "alias.gguf"));
+    expect(await store.delete("alias.gguf")).toEqual(["alias.gguf"]);
+    expect(existsSync(real)).toBe(true);
+  });
+
   it("deletes the blob behind a cache symlink, but not while another link still uses it", async () => {
     const blob = write("models--o--r/blobs/h1", 5);
     mkdirSync(join(root, "models--o--r/snapshots/a"), { recursive: true });

@@ -93,6 +93,15 @@ describe("IniDocument", () => {
     expect(() => d.addSection("qwen", { a: "1" })).toThrow(/already exists/);
   });
 
+  it("keeps names and keys that llama.cpp accepts but we would not create editable", () => {
+    const d = IniDocument.parse("[ggml-org/gemma:Q4_K_M]\nLLAMA_ARG_CTX_SIZE = 4096\nc = 1\n");
+    d.setSection("ggml-org/gemma:Q4_K_M", { LLAMA_ARG_CTX_SIZE: "8192", c: "1" });
+    expect(d.get("ggml-org/gemma:Q4_K_M")).toEqual({ LLAMA_ARG_CTX_SIZE: "8192", c: "1" });
+    expect(() => d.setSection("ggml-org/gemma:Q4_K_M", { OTHER_KEY: "1" })).toThrow(/invalid key/);
+    d.removeSection("ggml-org/gemma:Q4_K_M");
+    expect(d.sectionNames()).toEqual([]);
+  });
+
   it("rejects injection through names, keys and values", () => {
     const d = IniDocument.parse(SAMPLE);
     expect(() => d.addSection("a]\n[evil", { a: "1" })).toThrow(IniError);

@@ -125,8 +125,11 @@ describe("validation", () => {
     mode.slowMs = 50;
     const first = await m.start({ store: "comfy", folder: "vae", repo: "a/b", file: "new.safetensors" });
     await expect(m.start({ store: "comfy", folder: "vae", repo: "a/b", file: "new.safetensors" })).rejects.toMatchObject({ statusCode: 409 });
+    expect(m.isWriting("comfy", "vae/new.safetensors.part")).toBe(true);
+    expect(m.isWriting("comfy", "vae/other.safetensors.part")).toBe(false);
     m.cancel(first.id, { discard: true });
     await settle(m, first.id);
+    expect(m.isWriting("comfy", "vae/new.safetensors.part")).toBe(false);
   });
 });
 
@@ -194,6 +197,16 @@ describe("downloading", () => {
     const m = make();
     const done = await settle(m, (await m.start({ store: "comfy", folder: "vae", repo: "a/b", file: "c.safetensors" })).id);
     expect(done).toMatchObject({ status: "done", verified: true });
+  });
+
+  it("starts over when a leftover partial file is longer than the real file (HTTP 416)", async () => {
+    mode.rangeUnsatisfiable = true;
+    mkdirSync(join(root, "vae"));
+    writeFileSync(join(root, "vae/s.safetensors.part"), Buffer.concat([PAYLOAD, Buffer.from("junk")]));
+    const m = make();
+    const done = await settle(m, (await m.start({ store: "comfy", folder: "vae", repo: "a/b", file: "s.safetensors" })).id);
+    expect(done).toMatchObject({ status: "done", verified: true });
+    expect(readFileSync(join(root, "vae/s.safetensors")).equals(PAYLOAD)).toBe(true);
   });
 
   it("reports an early end and keeps the partial file for resuming", async () => {

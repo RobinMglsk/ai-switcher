@@ -167,6 +167,7 @@ export class PresetService {
         if (code === "EACCES" || code === "EPERM" || code === "EROFS") {
           throw new AppError(`${this.cfg.file} is not writable by ai-switch (check its owner and that it is not mounted read-only)`, 403);
         }
+        await writeFile(this.cfg.file, before).catch(() => undefined); // truncated by a failed write (disk full): put the old text back
         throw e;
       } finally {
         await fh?.close();

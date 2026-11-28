@@ -1,5 +1,5 @@
 import { lstat, mkdir, readdir, realpath, rmdir, stat, statfs, unlink } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { StoreConfig } from "../config.js";
 import { AppError } from "../service.js";
 import { hasExtension, isInside, PART_SUFFIX, realInside, resolveInside, safeSegments } from "./paths.js";
@@ -101,6 +101,7 @@ export class ModelStore {
     const rel = folder ? `${folder}/${fileName}` : fileName;
     const abs = resolveInside(this.dir, rel);
     await mkdir(dirname(abs), { recursive: true });
+    if (!(await realInside(this.dir, dirname(abs)))) throw new AppError("invalid path", 400);
     return { rel, abs };
   }
 
@@ -125,6 +126,8 @@ export class ModelStore {
     } catch {
       throw new AppError(`"${rel}" does not exist`, 404);
     }
+    // a folder that is a symlink out of the store would let unlink() reach files outside it
+    if (!(await realInside(this.dir, dirname(abs)))) throw new AppError("invalid path", 400);
     const deleted: string[] = [rel];
     if (st.isSymbolicLink()) {
       const real = await realpath(abs).catch(() => null);
@@ -132,7 +135,8 @@ export class ModelStore {
       if (real && isInside(await realpath(this.dir), real)) {
         if (!(await this.linksTo(real))) {
           const blob = await lstat(real).catch(() => null);
-          if (blob?.isFile()) {
+          // only anonymous cache blobs go with their link; a target with a model name is a file in its own right
+          if (blob?.isFile() && !this.isModelName(basename(real))) {
             await unlink(real);
             deleted.push(real.slice((await realpath(this.dir)).length + 1));
           }
