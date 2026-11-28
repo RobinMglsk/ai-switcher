@@ -57,11 +57,18 @@ const modelsSchema = z.object({
     .default({ hosts: ["huggingface.co", "hf.co"], minFreeGiB: 20, tokenEnv: "HF_TOKEN" }),
 });
 
+const authSchema = z.object({
+  /** Where the accounts database and the master key live (a persistent volume) */
+  dataDir: absolute.default("/data"),
+});
+
 export const configSchema = z
   .object({
     containers: z.array(containerSchema).min(1),
     modes: z.record(z.string().regex(/^[a-z0-9_-]+$/), modeSchema),
     models: modelsSchema.optional(),
+    /** Accounts, audit log and OAuth. Without it the service works as before, with only the shared token */
+    auth: authSchema.optional(),
   })
   .superRefine((cfg, ctx) => {
     const names = new Set(cfg.containers.map((c) => c.name));
@@ -93,6 +100,7 @@ export type Config = z.infer<typeof configSchema>;
 export type ContainerConfig = Config["containers"][number];
 export type ModelsConfig = NonNullable<Config["models"]>;
 export type StoreConfig = ModelsConfig["stores"][number];
+export type AuthConfig = NonNullable<Config["auth"]>;
 export type PresetsConfig = NonNullable<ModelsConfig["presets"]>;
 
 export class ConfigError extends Error {}

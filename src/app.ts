@@ -2,10 +2,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { AuditLog, csvHeader, csvRow, type AuditFilter, type AuditInput, type AuditOutcome } from "./auth/audit.js";
 import { FailureLimiter, MIN_TOKEN_LENGTH } from "./auth/legacy.js";
 import type { Permission } from "./auth/permissions.js";
-import { can, needsStepUp, stepUpSatisfied } from "./auth/principal.js";
-import { AuthService, LegacyTokenProvider, type AuthProvider } from "./auth/service.js";
+import { actorOf, can, needsStepUp, stepUpSatisfied } from "./auth/principal.js";
+import { AuthService, LegacyTokenProvider, type AuditDescriptor, type AuthProvider } from "./auth/service.js";
 import { z } from "zod";
 import { createMcpServer } from "./mcp.js";
 import type { ModelService } from "./models/service.js";
@@ -22,6 +23,8 @@ export interface AppOptions {
   limiter?: FailureLimiter;
   /** Extra credential providers tried before the legacy token (sessions, API tokens, OAuth) */
   providers?: AuthProvider[];
+  /** The audit log. The /api/audit routes only exist when this is set */
+  audit?: AuditLog;
 }
 
 const CSP =
@@ -69,8 +72,34 @@ function parseBody<S extends z.ZodTypeAny>(schema: S, body: unknown): z.infer<S>
 
 const flag = (v: string | undefined) => v === "true" || v === "1";
 
-/** Route options that declare the permission a route needs. */
-const needs = (permission: Permission) => ({ config: { permission } });
+/** Route options that declare the permission a route needs, and optionally how to describe the action in the audit log. */
+const needs = (permission: Permission, audit?: (req: FastifyRequest) => AuditDescriptor) => ({ config: { permission, ...(audit ? { audit } : {}) } });
+
+const str = (v: unknown, max = 200): string | null => (typeof v === "string" ? v.slice(0, max) : null);
+const keysOf = (v: unknown): string[] => (v && typeof v === "object" ? Object.keys(v).sort().slice(0, 60) : []);
+const paramsOf = (req: FastifyRequest) => (req.params ?? {}) as Record<string, string | undefined>;
+const queryOf = (req: FastifyRequest) => (req.query ?? {}) as Record<string, string | undefined>;
+const bodyOf = (req: FastifyRequest) => (req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {});
+
+const OUTCOMES: readonly AuditOutcome[] = ["allowed", "denied", "error"];
+const toMs = (v: string | undefined): number | undefined => {
+  if (!v) return undefined;
+  const n = /^\d+$/.test(v) ? Number(v) : Date.parse(v);
+  return Number.isFinite(n) ? n : undefined;
+};
+
+function auditFilter(q: Record<string, string | undefined>): AuditFilter {
+  if (q.outcome && !OUTCOMES.includes(q.outcome as AuditOutcome)) throw new AppError(`outcome must be one of ${OUTCOMES.join(", ")}`, 400);
+  return {
+    actor: q.actor || undefined,
+    action: q.action || undefined,
+    outcome: (q.outcome as AuditOutcome) || undefined,
+    from: toMs(q.from),
+    to: toMs(q.to),
+    limit: Number(q.limit) || undefined,
+    before: Number(q.before) || undefined,
+  };
+}
 
 export interface RouteInfo {
   method: string;
@@ -123,7 +152,29 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   });
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "not found" }));
 
-  // ---- public: health + static UI (the UI holds no secrets; every action needs the token)
+  // ---- audit plumbing: a failure to write the log is reported loudly but never turns a done action into an error
+  const audit = opts.audit;
+  const anonymous = { kind: "anonymous", id: null, name: null };
+  const lastSeen = new Map<string, number>();
+  const meta = (req: FastifyRequest) => ({ ip: req.ip, userAgent: req.headers["user-agent"], requestId: String(req.id) });
+  const record = (input: AuditInput): void => {
+    if (!audit) return;
+    try {
+      audit.record(input);
+    } catch (e) {
+      app.log.error({ err: e, action: input.action }, "could not write the audit log");
+    }
+  };
+  /** Failures and denials come from anyone, so they are logged at most once per key per 10 seconds. */
+  const recordThrottled = (key: string, input: AuditInput): void => {
+    const now = Date.now();
+    if (now - (lastSeen.get(key) ?? 0) < 10_000) return;
+    lastSeen.set(key, now);
+    if (lastSeen.size > 2000) for (const [k, t] of lastSeen) if (now - t > 10_000) lastSeen.delete(k);
+    record(input);
+  };
+
+  // ---- public: health + static UI (the UI holds no secrets; every action needs a credential)
   app.get("/healthz", async () => ({ ok: true }));
   for (const [route, { file, type, cache }] of Object.entries(STATIC)) {
     const body = readFileSync(join(opts.publicDir, file));
@@ -142,16 +193,23 @@ export function buildApp(opts: AppOptions): FastifyInstance {
 
     const result = await auth.authenticate({ headers: req.headers, ip: req.ip, url: req.url });
     if (!result.ok) {
+      const action = result.status === 429 ? "auth.blocked" : "auth.failed";
+      recordThrottled(`${req.ip}|${action}`, { actor: anonymous, ...meta(req), action, outcome: "denied", detail: { reason: result.reason, path: path } });
       for (const [k, v] of Object.entries(result.headers)) reply.header(k, v);
       return reply.code(result.status).send({ error: result.error });
     }
     const principal = result.principal;
     req.principal = principal;
+    const denied = (reason: string, permission?: Permission) =>
+      recordThrottled(`${principal.kind}:${principal.name}|${req.method} ${req.routeOptions.url}|${reason}`, {
+        actor: actorOf(principal), ...meta(req), action: "access.denied", target: `${req.method} ${req.routeOptions.url}`, outcome: "denied", detail: { reason, permission },
+      });
 
-    if (cfg.sessionOnly && principal.kind !== "session") return reply.code(403).send({ error: "this needs a signed-in browser session" });
-    if (cfg.bearerOnly && principal.kind === "session") return reply.code(403).send({ error: "this endpoint takes a bearer token, not a session" });
+    if (cfg.sessionOnly && principal.kind !== "session") { denied("session_only"); return reply.code(403).send({ error: "this needs a signed-in browser session" }); }
+    if (cfg.bearerOnly && principal.kind === "session") { denied("bearer_only"); return reply.code(403).send({ error: "this endpoint takes a bearer token, not a session" }); }
     if (cfg.permission) {
       if (!can(principal, cfg.permission)) {
+        denied("permission", cfg.permission);
         return reply.code(403).send({ error: `permission denied: ${cfg.permission} is not allowed for this ${principal.kind === "session" ? "user" : "credential"}` });
       }
       if (needsStepUp(cfg.permission) && !stepUpSatisfied(principal, Date.now())) {
@@ -160,12 +218,36 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     }
   });
 
+  // The audit descriptor is built once the body is parsed; the outcome is recorded when the response is done.
+  app.addHook("preHandler", async (req: FastifyRequest) => {
+    const describe = req.routeOptions.config?.audit;
+    if (!describe || !req.principal) return;
+    try {
+      req.auditInfo = describe(req);
+    } catch {
+      req.auditInfo = null;
+    }
+  });
+  app.addHook("onResponse", async (req: FastifyRequest, reply: FastifyReply) => {
+    const info = req.auditInfo;
+    if (!info || !req.principal) return;
+    const status = reply.statusCode;
+    record({
+      actor: actorOf(req.principal),
+      ...meta(req),
+      action: info.action,
+      target: info.target ?? null,
+      outcome: status < 400 ? "allowed" : status === 401 || status === 403 ? "denied" : "error",
+      detail: { ...info.detail, status },
+    });
+  });
+
   // ---- REST API
   app.get("/api/status", needs("status.read"), async () => manager.status());
 
   app.post<{ Params: { mode: string }; Querystring: { wait?: string; timeout?: string } }>(
     "/api/mode/:mode",
-    needs("services.control"),
+    needs("services.control", (req) => ({ action: "mode.switch", target: str(paramsOf(req).mode), detail: { wait: flag(queryOf(req).wait) } })),
     async (req) => {
       const wait = req.query.wait === "true" || req.query.wait === "1";
       const seconds = Math.min(Math.max(Number(req.query.timeout) || 180, 1), 600);
@@ -173,13 +255,13 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     },
   );
 
-  app.post<{ Params: { name: string; action: string } }>("/api/containers/:name/:action", needs("services.control"), async (req) => {
+  app.post<{ Params: { name: string; action: string } }>("/api/containers/:name/:action", needs("services.control", (req) => ({ action: `container.${str(paramsOf(req).action, 20)}`, target: str(paramsOf(req).name) })), async (req) => {
     const action = req.params.action as ContainerAction;
     if (!ACTIONS.has(action)) throw new AppError(`unknown action "${req.params.action}" (start, stop, restart)`, 400);
     return manager.containerAction(req.params.name, action);
   });
 
-  app.get<{ Params: { name: string }; Querystring: { tail?: string } }>("/api/containers/:name/logs", needs("logs.read"), async (req) => {
+  app.get<{ Params: { name: string }; Querystring: { tail?: string } }>("/api/containers/:name/logs", needs("logs.read", (req) => ({ action: "logs.read", target: str(paramsOf(req).name), detail: { tail: Number(queryOf(req).tail) || 100 } })), async (req) => {
     const logs = await manager.logs(req.params.name, Number(req.query.tail) || 100);
     return { name: req.params.name, logs };
   });
@@ -190,11 +272,11 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     app.get("/api/models", needs("models.read"), async () => models.overview());
 
     app.get("/api/models/downloads", needs("models.read"), async () => ({ downloads: models.downloads.list() }));
-    app.post("/api/models/downloads", needs("models.download"), async (req, reply) => {
+    app.post("/api/models/downloads", needs("models.download", (req) => ({ action: "download.start", target: `${str(bodyOf(req).store, 60)}:${str(bodyOf(req).repo, 100)}/${str(bodyOf(req).file, 150)}` })), async (req, reply) => {
       const job = await models.startDownload(parseBody(downloadBody, req.body));
       return reply.code(202).send(job);
     });
-    app.delete<{ Params: { id: string }; Querystring: { discard?: string } }>("/api/models/downloads/:id", needs("models.download"), async (req) => {
+    app.delete<{ Params: { id: string }; Querystring: { discard?: string } }>("/api/models/downloads/:id", needs("models.download", (req) => ({ action: "download.cancel", target: str(paramsOf(req).id, 40), detail: { discard: flag(queryOf(req).discard) } })), async (req) => {
       const job = models.downloads.get(req.params.id);
       if (!job) throw new AppError(`unknown download "${req.params.id}"`, 404);
       if (job.status === "queued" || job.status === "downloading") return models.downloads.cancel(req.params.id, { discard: flag(req.query.discard) });
@@ -202,30 +284,56 @@ export function buildApp(opts: AppOptions): FastifyInstance {
       return job;
     });
 
-    app.delete<{ Querystring: { store?: string; path?: string; force?: string } }>("/api/models/files", needs("models.delete"), async (req) => {
+    app.delete<{ Querystring: { store?: string; path?: string; force?: string } }>("/api/models/files", needs("models.delete", (req) => ({ action: "model.delete", target: `${str(queryOf(req).store, 60)}:${str(queryOf(req).path, 240)}`, detail: { force: flag(queryOf(req).force) } })), async (req) => {
       const { store, path } = req.query;
       if (!store || !path) throw new AppError("store and path are required", 400);
       return { deleted: await models.deleteFile(store, path, { force: flag(req.query.force) }) };
     });
 
     app.get("/api/models/presets", needs("presets.read"), async () => models.presetState());
-    app.post("/api/models/presets", needs("presets.write"), async (req, reply) => {
+    app.post("/api/models/presets", needs("presets.write", (req) => ({ action: "preset.create", target: str(bodyOf(req).name, 80), detail: { keys: keysOf(bodyOf(req).entries), restart: bodyOf(req).restart === true } })), async (req, reply) => {
       const b = parseBody(createPresetBody, req.body);
       return reply.code(201).send(await models.createPreset(b.name, b.entries, { restart: b.restart }));
     });
-    app.put<{ Params: { name: string } }>("/api/models/presets/:name", needs("presets.write"), async (req) => {
+    app.put<{ Params: { name: string } }>("/api/models/presets/:name", needs("presets.write", (req) => ({ action: "preset.save", target: str(paramsOf(req).name, 80), detail: { keys: keysOf(bodyOf(req).entries), restart: bodyOf(req).restart === true } })), async (req) => {
       const b = parseBody(presetBody, req.body);
       return models.savePreset(req.params.name, b.entries, { restart: b.restart });
     });
-    app.delete<{ Params: { name: string }; Querystring: { restart?: string } }>("/api/models/presets/:name", needs("presets.write"), async (req) =>
+    app.delete<{ Params: { name: string }; Querystring: { restart?: string } }>("/api/models/presets/:name", needs("presets.write", (req) => ({ action: "preset.remove", target: str(paramsOf(req).name, 80), detail: { restart: flag(queryOf(req).restart) } })), async (req) =>
       models.removePreset(req.params.name, { restart: flag(req.query.restart) }),
+    );
+  }
+
+  // ---- audit log (only when configured)
+  if (audit) {
+    app.get("/api/audit", needs("audit.read"), async (req) => ({ events: audit.list(auditFilter(queryOf(req))), head: audit.head() }));
+    app.get("/api/audit/verify", needs("audit.read"), async (req) => audit.verify({ expectedHead: queryOf(req).head || undefined }));
+    app.get(
+      "/api/audit/export",
+      needs("audit.read", (req) => ({ action: "audit.export", detail: { format: queryOf(req).format ?? "json", filter: keysOf(Object.fromEntries(Object.entries(queryOf(req)).filter(([, v]) => v))) } })),
+      async (req, reply) => {
+        const q = queryOf(req);
+        const format = q.format ?? "json";
+        if (format !== "json" && format !== "csv") throw new AppError("format must be json or csv", 400);
+        const filter = auditFilter(q);
+        const stamp = new Date().toISOString().slice(0, 10);
+        if (format === "csv") {
+          let out = csvHeader();
+          audit.each(filter, (r) => { out += csvRow(r); });
+          return reply.header("content-disposition", `attachment; filename="ai-switch-audit-${stamp}.csv"`).type("text/csv; charset=utf-8").send(out);
+        }
+        const events: unknown[] = [];
+        audit.each(filter, (r) => { events.push(r); });
+        return reply.header("content-disposition", `attachment; filename="ai-switch-audit-${stamp}.json"`).type("application/json").send(JSON.stringify({ exportedAt: new Date().toISOString(), head: audit.head(), events }, null, 1));
+      },
     );
   }
 
   // ---- MCP (streamable HTTP, stateless)
   app.post("/mcp", { config: { authOnly: true, bearerOnly: true } }, async (req, reply) => {
     reply.hijack();
-    const server = createMcpServer(manager, models, { principal: req.principal! });
+    const principal = req.principal!;
+    const server = createMcpServer(manager, models, { principal, audit: (e) => record({ actor: actorOf(principal), ...meta(req), ...e }) });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.raw.on("close", () => {
       void transport.close();

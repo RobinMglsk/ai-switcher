@@ -11,7 +11,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "demo": "tsx scripts/demo.ts",
-    "docs:assets": "node scripts/docs-assets.cjs"
+    "docs:assets": "node scripts/docs-assets.cjs",
+    "cli": "node dist/cli.js"
   },
   "engines": {
     "node": ">=22"

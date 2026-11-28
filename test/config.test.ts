@@ -60,4 +60,15 @@ describe("config", () => {
       expect(() => parseConfig(withModels(block))).toThrow(message);
     });
   });
+
+  describe("auth block", () => {
+    it("is optional and defaults the data directory", () => {
+      expect(parseConfig(testConfig).auth).toBeUndefined();
+      expect(parseConfig({ ...testConfig, auth: {} }).auth).toEqual({ dataDir: "/data" });
+      expect(parseConfig({ ...testConfig, auth: { dataDir: "/var/lib/ai-switch" } }).auth?.dataDir).toBe("/var/lib/ai-switch");
+    });
+    it("rejects a relative data directory", () => {
+      expect(() => parseConfig({ ...testConfig, auth: { dataDir: "data" } })).toThrow(/absolute/);
+    });
+  });
 });

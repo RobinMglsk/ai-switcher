@@ -18,6 +18,31 @@ export const MIGRATIONS: Migration[] = [
       value TEXT NOT NULL
     ) STRICT;`,
   },
+  {
+    version: 2,
+    name: "audit_events",
+    sql: `CREATE TABLE audit_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts INTEGER NOT NULL,
+      actor_kind TEXT NOT NULL,
+      actor_id TEXT,
+      actor_name TEXT,
+      ip TEXT,
+      user_agent TEXT,
+      action TEXT NOT NULL,
+      target TEXT,
+      outcome TEXT NOT NULL CHECK (outcome IN ('allowed', 'denied', 'error')),
+      detail TEXT NOT NULL DEFAULT '',
+      request_id TEXT,
+      prev_hash TEXT NOT NULL,
+      hash TEXT NOT NULL UNIQUE
+    ) STRICT;
+    CREATE INDEX audit_ts ON audit_events (ts);
+    CREATE INDEX audit_action ON audit_events (action);
+    CREATE INDEX audit_actor ON audit_events (actor_name);
+    CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
+    CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;`,
+  },
 ];
 
 export type Row = Record<string, unknown>;
