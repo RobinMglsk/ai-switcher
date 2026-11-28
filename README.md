@@ -59,7 +59,7 @@ Errors are `{"error": "..."}`: 401 bad token, 404 unknown mode/container, 409 an
 ## MCP
 
 Tools: `get_status`, `switch_mode`, `start_container`, `stop_container`, `restart_container`, `get_logs`.
-`switch_mode` waits until the service is ready by default.
+`switch_mode` waits until the service is ready by default. With the `models` block there are model tools too, see [Models](#models).
 
 Claude Code:
 
@@ -68,6 +68,64 @@ claude mcp add --transport http ai-switch http://<server>:8765/mcp --header "Aut
 ```
 
 Smoke test: `AI_SWITCH_URL=http://<server>:8765/mcp AI_SWITCH_TOKEN=... node scripts/mcp-smoke.mjs`
+
+## Models
+
+The **Models** tab (shown when the `models` block is in the config) downloads models from Hugging Face, lists and deletes the files
+of both stores, and edits the llama.cpp presets.
+
+![Downloading a model](docs/screenshots/models-download.png)
+
+![Installed models](docs/screenshots/models-installed.png)
+
+![llama.cpp presets](docs/screenshots/models-presets.png)
+
+- **Downloads** go from `huggingface.co` into a store (the llama.cpp GGUF folder or a ComfyUI model type folder). They are queued (one at a time),
+  resumable (a `.part` file is kept and continued with a Range request), checked against the sha256 Hugging Face publishes, and refused when
+  the disk would drop below a reserve (`minFreeGiB`, default 20).
+- **Installed** shows every model file with its size, the presets that use it, unfinished downloads and Hugging Face cache links. Deleting
+  takes two clicks, and a model that a preset still uses needs "Delete anyway". Deleting a cache link also removes the blob it points to,
+  unless another link still uses it.
+- **Presets** edit `models.ini` for llama.cpp: the `[*]` defaults and one section per model, with a list of problems (for example a model
+  file that does not exist). Saving keeps every comment and every line you did not touch, writes a backup first, and can restart llama.cpp
+  (only if it is running) so the change applies.
+
+### Setup
+
+Add the `models` block to `config.json` (see `config/config.json`) and mount the folders into the ai-switch container. `scripts/deploy.sh`
+does the mounts for you when the paths exist on the server (`MODELS_DIR`, `COMFY_MODELS_DIR`, `PRESETS_FILE`).
+
+- **Permissions:** ai-switch runs as an unprivileged user, so the model folders and the preset file must be writable by that user.
+  Folders created by a root container (such as the Hugging Face cache) are not, for example
+  `docker run --rm -v /srv/ai/models:/m -v /srv/ai/models.ini:/f python:3.12-slim sh -c "chown -R -h 1000:1000 /m && chown 1000:1000 /f"`.
+  Without it the tab still lists everything, but downloads, deletes and preset saves report why they cannot write.
+- **The preset file is a single-file bind mount** into the llama container, so ai-switch edits it in place (same inode) instead of replacing it.
+  Backups go to `backupDir`, the newest `keepBackups` are kept.
+- **Gated repos** need a token: add `HF_TOKEN=hf_...` to `~/ai-switch/.env` and restart the container. The token is only sent to `huggingface.co`
+  and never shown in the UI or the API.
+- Preset model paths are paths inside the llama container, so they must start with `containerPrefix` (default `/models`).
+
+### API
+
+| Request | What it does |
+|---|---|
+| `GET /api/models` | Stores with their files, free space, downloads and whether presets are editable |
+| `POST /api/models/downloads` | `{"store": "comfy", "folder": "loras", "repo": "owner/name", "file": "x.safetensors", "revision": "main"}`, answers 202 with the job |
+| `GET /api/models/downloads` | Progress, speed, ETA, errors |
+| `DELETE /api/models/downloads/:id[?discard=true]` | Cancel (the partial file stays, unless `discard`) or dismiss a finished one |
+| `DELETE /api/models/files?store=&path=[&force=true]` | Delete a model file; 409 while a preset uses it |
+| `GET /api/models/presets` | Defaults, presets with problems, the model paths to choose from |
+| `POST /api/models/presets` | `{"name": "x", "entries": {"model": "/models/..."}, "restart": false}` |
+| `PUT /api/models/presets/:name` | `{"entries": {...}, "restart": true}` replaces the keys of a preset (`*` edits the defaults) |
+| `DELETE /api/models/presets/:name[?restart=true]` | Remove a preset (the model file stays) |
+
+MCP tools: `list_models`, `download_model`, `get_downloads`, `cancel_download`, `delete_model`, `get_presets`, `save_preset`, `create_preset`, `remove_preset`.
+
+### What it will not do
+
+Downloads go only to the configured folders, only from the allow-listed hosts (every redirect hop is checked, the token never follows a
+redirect), only for the configured file extensions, and never overwrite an existing file. Paths are validated against traversal and symlinks
+that leave the store. Preset keys, names and values are validated, so a value can never inject another section.
 
 ## Memory
 
@@ -103,7 +161,7 @@ Until then, prefer quantised models (for example GGUF) that fit in the system RA
 
 ## Config (`~/ai-switch/config.json` on the server, mounted read-only)
 
-Only containers listed here can be touched, and only start/stop/restart/logs. Modes say what to stop and start.
+Only containers listed here can be touched, and only start/stop/restart/logs. Modes say what to stop and start. The optional `models` block turns on the [Models](#models) tab (stores, preset file, download rules).
 Edit the file, then `docker restart ai-switch`.
 
 ```json
@@ -152,5 +210,6 @@ pnpm 12 needs `allowBuilds` (see `pnpm-workspace.yaml`) for esbuild.
 - The service speaks plain HTTP. Keep it on the LAN, or put a TLS reverse proxy in front before exposing it further:
   the token travels in the `Authorization` header.
 - Failed logins are rate limited per address (10 per minute).
+- The service can write to the model folders and the preset file, and download from Hugging Face on request. Downloads are limited to allow-listed hosts and folders (see [Models](#models)), but a token holder can still fill the disk up to the `minFreeGiB` reserve.
 - Both managed containers have `--restart unless-stopped`: after a reboot Docker may start both. Run
   `docker update --restart=no comfy llama` if you want ai-switch to be the only thing that decides.
