@@ -3,7 +3,7 @@
 - Date: 2026-11-28
 - Ticket: IMP
 - Mode: interactive
-- Status: approved
+- Status: in progress (steps 1-5 built: permissions, audit log, users, passkeys, API tokens; OAuth, UI, TLS, docs still to do)
 
 ## Summary
 Replace the single shared bearer token with real accounts. Users sign in with a **passkey**, or with **password + TOTP** (both always required, never one alone). Every action is checked against a role, dangerous actions need a fresh re-authentication (step-up), every action lands in a tamper-evident **audit log**, and the MCP endpoint becomes a standard **OAuth 2.1 protected resource** (so Claude Code and other MCP clients log in as a person). Scoped **API tokens** cover curl and scripts. The service serves **HTTPS** with a private CA, which passkeys require. All built in this repo, no external identity provider.
