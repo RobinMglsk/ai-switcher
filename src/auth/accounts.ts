@@ -173,11 +173,14 @@ export class AccountService {
   // ---- signing in ---------------------------------------------------------------------------------------------------
 
   async login(input: { username: string; password: string; otp?: string; recovery?: string }, meta: RequestMeta): Promise<LoginResult> {
+    const f = await this.checkFactors(this.o.users.rowByUsername(input.username), input);
+    // the slow password check just ended: look at the account again, so a burst of parallel guesses meets the lock the first
+    // failures set, and a code that another sign-in used in the meantime is refused
     const row = this.o.users.rowByUsername(input.username);
     const locked = !!row && this.o.users.isLocked(row);
-    const f = await this.checkFactors(row, input);
-    if (!row || !f.ok || locked) {
-      this.noteFailure(row, meta, !row ? "unknown_user" : locked ? "locked" : row.disabled ? "disabled" : "bad_credentials", input.username);
+    const replayed = f.ok && !locked && f.step !== null && !!row && !this.o.users.claimStep(row.id, f.step);
+    if (!row || !f.ok || locked || replayed) {
+      this.noteFailure(row, meta, !row ? "unknown_user" : locked ? "locked" : row.disabled ? "disabled" : replayed ? "code_replayed" : "bad_credentials", input.username);
       throw new AppError(GENERIC_LOGIN_ERROR, 401);
     }
     if (f.recoveryId !== null && !this.useRecoveryCode(f.recoveryId)) {
@@ -196,11 +199,12 @@ export class AccountService {
 
   /** Re-authenticates a signed-in person (password and a fresh code) before a dangerous action. */
   async stepUp(session: SessionInfo, input: { password: string; otp: string }, meta: RequestMeta): Promise<number> {
-    const row = this.o.users.row(session.userId);
+    const f = await this.checkFactors(this.o.users.row(session.userId), { password: input.password, otp: input.otp });
+    const row = this.o.users.row(session.userId); // looked at again after the slow check, see login()
     const locked = !!row && this.o.users.isLocked(row);
-    const f = await this.checkFactors(row, { password: input.password, otp: input.otp });
-    if (!row || !f.ok || locked) {
-      this.noteFailure(row, meta, locked ? "locked" : "bad_credentials", row?.username ?? "");
+    const replayed = f.ok && !locked && f.step !== null && !!row && !this.o.users.claimStep(row.id, f.step);
+    if (!row || !f.ok || locked || replayed) {
+      this.noteFailure(row, meta, locked ? "locked" : replayed ? "code_replayed" : "bad_credentials", row?.username ?? "");
       throw new AppError(GENERIC_LOGIN_ERROR, 401);
     }
     this.o.users.recordSuccess(row.id, f.step);
@@ -376,10 +380,12 @@ export class AccountService {
   // ---- own account --------------------------------------------------------------------------------------------------
 
   async changePassword(session: SessionInfo, input: { current: string; otp: string; next: string }, meta: RequestMeta): Promise<void> {
-    const row = this.o.users.row(session.userId);
-    const f = await this.checkFactors(row, { password: input.current, otp: input.otp });
-    if (!row || !f.ok || this.o.users.isLocked(row)) {
-      this.noteFailure(row, meta, "bad_credentials", row?.username ?? "");
+    const f = await this.checkFactors(this.o.users.row(session.userId), { password: input.current, otp: input.otp });
+    const row = this.o.users.row(session.userId); // looked at again after the slow check, see login()
+    const locked = !!row && this.o.users.isLocked(row);
+    const replayed = f.ok && !locked && f.step !== null && !!row && !this.o.users.claimStep(row.id, f.step);
+    if (!row || !f.ok || locked || replayed) {
+      this.noteFailure(row, meta, locked ? "locked" : replayed ? "code_replayed" : "bad_credentials", row?.username ?? "");
       throw new AppError(GENERIC_LOGIN_ERROR, 401);
     }
     const next = validatePassword(input.next, row.username);

@@ -158,6 +158,11 @@ export class UserStore {
     });
   }
 
+  /** Takes a one-time-code step for good. Two sign-ins racing with the same code: only the first gets it. */
+  claimStep(id: number, step: number): boolean {
+    return this.db.run("UPDATE users SET totp_last_step = ? WHERE id = ? AND COALESCE(totp_last_step, -1) < ?", step, id, step).changes === 1;
+  }
+
   recordSuccess(id: number, totpStep: number | null): void {
     this.db.run(
       "UPDATE users SET failed_count = 0, locked_until = 0, last_login_at = ?, totp_last_step = CASE WHEN ? IS NULL THEN totp_last_step ELSE ? END WHERE id = ?",

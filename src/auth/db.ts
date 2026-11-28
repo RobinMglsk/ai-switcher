@@ -253,6 +253,11 @@ export class AuthDb {
     }
   }
 
+  /** Whether anything in the database is encrypted with, or keyed by, the master key. */
+  holdsMasterKeySecrets(): boolean {
+    return this.get("SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM users WHERE totp_secret_enc IS NOT NULL) OR EXISTS (SELECT 1 FROM recovery_codes) OR EXISTS (SELECT 1 FROM pending_password)") !== undefined;
+  }
+
   getSetting(key: string): string | undefined {
     return this.get<{ value: string }>("SELECT value FROM settings WHERE key = ?", key)?.value;
   }

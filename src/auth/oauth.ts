@@ -223,6 +223,7 @@ export class OAuthStore {
   }
 
   revokeForUser(userId: number): number {
+    this.db.run("DELETE FROM oauth_codes WHERE user_id = ? AND used_at IS NULL", userId); // approved but not yet redeemed
     let n = 0;
     for (const g of this.listForUser(userId)) if (this.revokeGrant(g.id)) n++;
     return n;

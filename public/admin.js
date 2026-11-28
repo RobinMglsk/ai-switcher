@@ -11,7 +11,7 @@ export function createUsers({ ctx }) {
 
   async function load() {
     const data = await ctx.api("/api/users");
-    const me = ctx.session().user;
+    const me = ctx.session().user ?? { id: null, role: "admin" }; // the shared token has no account
     const canManage = me.role === "admin";
     const blocks = [];
     if (shownLink) blocks.push(el("div", { class: "block" }, el("div", { class: "section-head" }, el("h2", {}, shownLink.title), el("p", { class: "comment" }, "send it to the person; it works once")),

@@ -321,6 +321,32 @@ describe("lockout", () => {
   });
 });
 
+describe("parallel sign-ins", () => {
+  let secret: string;
+  beforeEach(async () => { secret = (await enroll("robin", "operator")).secret; nextStep(); events = []; });
+
+  it("the same one-time code works for one of two sign-ins that race", async () => {
+    const c = code(secret);
+    const results = await Promise.all([1, 2].map(() => svc.login({ username: "robin", password: GOOD, otp: c }, META).then(() => "ok", () => "refused")));
+    expect(results.sort()).toEqual(["ok", "refused"]);
+    expect(events.some((e) => (e.detail as { reason?: string } | undefined)?.reason === "code_replayed")).toBe(true);
+  });
+
+  it("a burst of wrong guesses meets the lock set by its own first failures, even with the right code at the end", async () => {
+    const guesses = Array.from({ length: 12 }, () => svc.login({ username: "robin", password: "wrong wrong wrong 1", otp: "000000" }, META).then(() => "ok", () => "refused"));
+    const good = svc.login({ username: "robin", password: GOOD, otp: code(secret) }, META).then(() => "ok", () => "refused");
+    expect(await Promise.all(guesses)).not.toContain("ok");
+    expect(users.isLocked(users.rowByUsername("robin")!)).toBe(true);
+    expect(await good).toBe("refused"); // it was started in the same burst: the account was locked when its password check ended
+  });
+
+  it("a wrong password does not use up the code, so a retry with the same code works", async () => {
+    const c = code(secret);
+    await fail(svc.login({ username: "robin", password: "wrong wrong wrong 1", otp: c }, META));
+    expect((await svc.login({ username: "robin", password: GOOD, otp: c }, META)).user.username).toBe("robin");
+  });
+});
+
 describe("recovery codes", () => {
   let e: Awaited<ReturnType<typeof enroll>>;
   beforeEach(async () => { e = await enroll("robin", "operator"); nextStep(); events = []; });

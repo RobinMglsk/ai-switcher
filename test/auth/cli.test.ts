@@ -125,6 +125,7 @@ describe("cli", () => {
     });
 
     it("reset-user works for the last administrator: it signs them out and gives a way back in", () => {
+      writeFileSync(join(dir, "secret.key"), Buffer.alloc(32, 1).toString("base64url") + "\n", { mode: 0o600 }); // the database below holds a one-time-code secret
       const db = open();
       const users = new UserStore(db);
       const root = users.create({ username: "robin", role: "admin" });

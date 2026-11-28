@@ -80,6 +80,8 @@ describe.skipIf(!HAS_OPENSSL)("TLS", () => {
     expect(text).toMatch(/Name Constraints: critical/);
     expect(text).toContain(`DNS:${HOST}`);
     expect(text).toMatch(/CA:TRUE, pathlen:0/);
+    expect(text).toContain("IP:192.0.2.10/255.255.255.255"); // IP addresses are limited too, not only DNS names
+    expect(text).not.toMatch(/IP:192\.0\.2\.99/);
   });
 
   it("renews under the same CA, so devices keep trusting it", () => {
@@ -87,6 +89,13 @@ describe.skipIf(!HAS_OPENSSL)("TLS", () => {
     execFileSync("bash", [SCRIPT, "--host", HOST, "--out", join(dir, "tls2"), "--ca-dir", join(dir, "ca")], { stdio: "pipe" });
     expect(readFileSync(join(dir, "ca", "ca.crt")).equals(before)).toBe(true);
     execFileSync("openssl", ["verify", "-CAfile", join(dir, "ca", "ca.crt"), join(dir, "tls2", "server.crt")], { stdio: "pipe" });
+  });
+
+  it("refuses to certify an IP address the CA was not made for", () => {
+    const r = spawnSync("bash", [SCRIPT, "--host", HOST, "--ip", "192.0.2.99", "--out", join(dir, "tls3"), "--ca-dir", join(dir, "ca")], { encoding: "utf8" });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/does not permit/);
+    expect(spawnSync("test", ["-e", join(dir, "tls3", "server.key")]).status).not.toBe(0); // nothing half-made is left behind
   });
 
   it("keeps the keys private", () => {

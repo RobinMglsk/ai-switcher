@@ -8,8 +8,9 @@
 #   --ip      extra IP addresses to put in the certificate (repeatable); 127.0.0.1 and localhost are always there
 #
 # Run it again with the same --ca-dir to renew the server certificate under the same CA: the devices that trust ca.crt
-# need nothing new. The CA is limited (name constraints) to the host name and localhost, so a stolen CA key cannot be used
-# to impersonate other sites on a device that trusts it. Needs only openssl.
+# need nothing new. The CA is limited (name constraints) to the host name, localhost and the --ip addresses it was made
+# with, so a stolen CA key cannot be used to impersonate other sites or devices on a device that trusts it. A new --ip needs a
+# new CA (use a new --ca-dir). Needs only openssl.
 set -euo pipefail
 
 HOST=""; OUT="./tls"; CA_DIR="./tls-ca"; DAYS=825; IPS=()
@@ -39,6 +40,12 @@ if [ -f "$CA_DIR/ca.key" ] && [ -f "$CA_DIR/ca.crt" ]; then
   echo "==> reusing the CA in $CA_DIR"
 else
   echo "==> creating the CA in $CA_DIR (valid 10 years)"
+  # IP addresses are a separate name type: without IP subtrees the CA could certify ANY address on the network
+  IPC="permitted;IP:127.0.0.1/255.255.255.255, permitted;IP:::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+  for ip in "${IPS[@]:-}"; do
+    [ -z "$ip" ] && continue
+    if [[ "$ip" == *:* ]]; then IPC="$IPC, permitted;IP:$ip/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"; else IPC="$IPC, permitted;IP:$ip/255.255.255.255"; fi
+  done
   cat > "$WORK/ca.cnf" <<CNF
 [req]
 distinguished_name = dn
@@ -51,7 +58,7 @@ O = AI Switch
 basicConstraints = critical, CA:TRUE, pathlen:0
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
-nameConstraints = critical, permitted;DNS:$HOST, permitted;DNS:localhost
+nameConstraints = critical, permitted;DNS:$HOST, permitted;DNS:localhost, $IPC
 CNF
   openssl ecparam -name prime256v1 -genkey -noout -out "$CA_DIR/ca.key" 2>/dev/null
   openssl req -x509 -new -key "$CA_DIR/ca.key" -sha256 -days 3650 -config "$WORK/ca.cnf" -out "$CA_DIR/ca.crt"
@@ -81,7 +88,11 @@ openssl x509 -req -in "$WORK/srv.csr" -CA "$CA_DIR/ca.crt" -CAkey "$CA_DIR/ca.ke
 cp "$CA_DIR/ca.crt" "$OUT/ca.crt"
 chmod 600 "$OUT/server.key" "$CA_DIR/ca.key"
 chmod 644 "$OUT/server.crt" "$OUT/ca.crt"
-openssl verify -CAfile "$CA_DIR/ca.crt" "$OUT/server.crt" >/dev/null
+openssl verify -CAfile "$CA_DIR/ca.crt" "$OUT/server.crt" >/dev/null 2>&1 || {
+  rm -f "$OUT/server.crt" "$OUT/server.key"
+  echo "the CA in $CA_DIR does not permit this certificate (a --ip it was not made with?). Use a new --ca-dir for a new CA." >&2
+  exit 1
+}
 
 echo
 echo "done."

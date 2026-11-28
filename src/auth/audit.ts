@@ -62,6 +62,8 @@ export interface VerifyResult {
 export const GENESIS = "0".repeat(64);
 const MAX_LIMIT = 500;
 const SECRET_KEY = /pass(word)?|secret|token|otp|totp|credential|authorization|cookie|private|code|key(?!s$)|signature/i;
+/** Numbers and flags under these names are ids and yes/no facts, not secrets, though the names look like it. */
+const PLAIN_KEYS = new Set(["tokenId", "recoveryCode"]);
 const MAX_STRING = 300;
 const MAX_DETAIL_JSON = 4000;
 
@@ -85,7 +87,7 @@ export function sanitizeDetail(detail: Record<string, unknown> | undefined): str
     if (seen.has(v)) return "[circular]";
     seen.add(v);
     if (Array.isArray(v)) return v.slice(0, 50).map((x) => clean(x, depth + 1));
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET_KEY.test(k) ? "[redacted]" : clean(x, depth + 1)]));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET_KEY.test(k) && !(PLAIN_KEYS.has(k) && (typeof x === "number" || typeof x === "boolean")) ? "[redacted]" : clean(x, depth + 1)]));
   };
   const out = stableStringify(clean(detail, 0));
   return out.length > MAX_DETAIL_JSON ? stableStringify({ truncated: true, bytes: out.length }) : out;

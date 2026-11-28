@@ -31,7 +31,7 @@ if (config.auth) {
   audit.record({ actor: { kind: "system", id: null, name: "ai-switch" }, action: "system.start", outcome: "allowed", detail: { node: process.version } });
   accounts = {
     db,
-    masterKey: loadOrCreateMasterKey(join(a.dataDir, "secret.key")),
+    masterKey: loadOrCreateMasterKey(join(a.dataDir, "secret.key"), () => db.holdsMasterKeySecrets()),
     origin: a.origin,
     issuer: a.issuer,
     session: { idleMs: a.session.idleMinutes * 60_000, absoluteMs: a.session.absoluteDays * 24 * 3600_000, stepUpMs: a.session.stepUpMinutes * 60_000 },

@@ -220,12 +220,15 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   const anonymous = { kind: "anonymous", id: null, name: null };
   const lastSeen = new Map<string, number>();
   const meta = (req: FastifyRequest) => ({ ip: req.ip, userAgent: req.headers["user-agent"], requestId: String(req.id) });
+  let auditFailures = 0; // in a row: /healthz turns unhealthy at 3, so a full or read-only disk is noticed
   const record = (input: AuditInput): void => {
     if (!audit) return;
     try {
       audit.record(input);
+      auditFailures = 0;
     } catch (e) {
-      app.log.error({ err: e, action: input.action }, "could not write the audit log");
+      auditFailures++;
+      app.log.error({ err: e, action: input.action, failuresInARow: auditFailures }, "AUDIT WRITE FAILED: the action went ahead without an audit record");
     }
   };
   /** Failures and denials come from anyone, so they are logged at most once per key per 10 seconds. */
@@ -290,7 +293,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   const auth = new AuthService({ providers: [...providers, ...(opts.providers ?? []), new LegacyTokenProvider(token, legacyEnabled)], limiter });
 
   // ---- public: health + static UI (the UI holds no secrets; every action needs a credential)
-  app.get("/healthz", async () => ({ ok: true }));
+  app.get("/healthz", async (_req, reply) => (auditFailures >= 3 ? reply.code(503).send({ ok: false, audit: "failing" }) : { ok: true }));
   for (const [route, { file, type, cache }] of Object.entries(STATIC)) {
     const body = readFileSync(join(opts.publicDir, file));
     app.get(route, async (_req, reply) => {

@@ -68,6 +68,13 @@ try {
   await page.waitForSelector("#modes button");
   await shot(page, "e1-dashboard");
 
+  // an old shared token left in the browser must not override the cookie session (it would be sent as a bearer and refused)
+  await page.evaluate(() => localStorage.setItem("ai-switch-token", "stale-shared-token-0123456789"));
+  await page.reload();
+  await page.waitForSelector("#who:not([hidden])");
+  await page.waitForSelector("#modes button");
+  rec("E1 a stale shared token in localStorage does not break the session", (await page.textContent("#who")).includes("robin") && (await page.evaluate(() => localStorage.getItem("ai-switch-token"))) === null);
+
   // ---- E2: add password sign-in from the account page
   await page.click("#tab-account");
   await page.waitForSelector("#add-password-form");

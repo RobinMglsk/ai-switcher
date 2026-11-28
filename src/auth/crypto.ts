@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { AppError } from "../service.js";
 
 export const randomToken = (bytes = 32): string => randomBytes(bytes).toString("base64url");
 export const sha256Hex = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
@@ -31,6 +32,8 @@ class Semaphore {
   private active = 0;
   constructor(private readonly max: number) {}
   async run<T>(fn: () => Promise<T>): Promise<T> {
+    // each waiting hash is a sign-in somebody is waiting on: past a handful it is a flood, not a household
+    if (this.active >= this.max && this.waiting.length >= MAX_WAITING_HASHES) throw new AppError("too many sign-in attempts at once, try again in a moment", 429);
     if (this.active >= this.max) await new Promise<void>((resolve) => this.waiting.push(resolve));
     this.active++;
     try {
@@ -41,6 +44,7 @@ class Semaphore {
     }
   }
 }
+const MAX_WAITING_HASHES = 20;
 const hashSlots = new Semaphore(2);
 
 const derive = (password: string, salt: Buffer, { N, r, p }: ScryptParams): Promise<Buffer> =>
@@ -103,12 +107,14 @@ export function decrypt(blob: string, key: Buffer): string {
 }
 
 /** The master key lives next to the database and is created on first use (mode 0600). Losing it makes stored TOTP secrets unreadable. */
-export function loadOrCreateMasterKey(path: string): Buffer {
+export function loadOrCreateMasterKey(path: string, holdsSecrets: () => boolean = () => false): Buffer {
   if (existsSync(path)) {
     const key = Buffer.from(readFileSync(path, "utf8").trim(), "base64url");
     if (key.length !== 32) throw new Error(`${path} does not hold a 32 byte key`);
     return key;
   }
+  // a database restored without its key must not get a fresh one: every one-time-code secret in it would be unreadable
+  if (holdsSecrets()) throw new Error(`${path} is missing, but the database holds encrypted one-time-code secrets. Put the original secret.key back (it is backed up together with auth.db).`);
   mkdirSync(dirname(path), { recursive: true });
   const key = randomBytes(32);
   writeFileSync(path, key.toString("base64url") + "\n", { mode: 0o600, flag: "wx" });

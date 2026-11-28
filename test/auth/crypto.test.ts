@@ -107,6 +107,12 @@ describe("master key", () => {
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(loadOrCreateMasterKey(path).equals(first)).toBe(true);
   });
+  it("does not invent a new key for a database that still holds secrets made with the old one", () => {
+    const path = join(dir, "data/secret.key");
+    expect(() => loadOrCreateMasterKey(path, () => true)).toThrow(/secret\.key is missing.*Put the original/s);
+    expect(existsSync(path)).toBe(false);
+    expect(loadOrCreateMasterKey(path, () => false)).toHaveLength(32); // an empty database is fine
+  });
   it("refuses a key file of the wrong size instead of silently replacing it", () => {
     const path = join(dir, "bad.key");
     writeFileSync(path, "short\n");

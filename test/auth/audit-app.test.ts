@@ -165,6 +165,21 @@ describe("resilience", () => {
     expect(res.statusCode).toBe(200);
     expect(docker.calls).toContain("start:llama");
   });
+
+  it("turns /healthz unhealthy after three failed audit writes in a row, and healthy again after one that works", async () => {
+    let broken = true;
+    const flaky = { record: (e: Parameters<AuditLog["record"]>[0]) => { if (broken) throw new Error("disk full"); return audit.record(e); }, list: () => [], head: () => null, verify: () => ({ ok: true, count: 0, head: null }), each: () => 0 } as unknown as AuditLog;
+    app = make({ audit: flaky });
+    expect((await app.inject({ url: "/healthz" })).statusCode).toBe(200);
+    for (let i = 0; i < 2; i++) await inject("POST", "/api/containers/llama/start", "operator");
+    expect((await app.inject({ url: "/healthz" })).statusCode).toBe(200); // two is not yet a pattern
+    await inject("POST", "/api/containers/llama/start", "operator");
+    const bad = await app.inject({ url: "/healthz" });
+    expect([bad.statusCode, bad.json()]).toEqual([503, { ok: false, audit: "failing" }]);
+    broken = false;
+    await inject("POST", "/api/containers/llama/start", "operator");
+    expect((await app.inject({ url: "/healthz" })).statusCode).toBe(200);
+  });
 });
 
 describe("audit endpoints", () => {

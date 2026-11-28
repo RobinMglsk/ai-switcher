@@ -327,6 +327,25 @@ describe("OAuth for MCP", () => {
     expect(audit.list({ action: "oauth.revoked" })).toHaveLength(1);
   });
 
+  it("ends when an administrator resets the person, and the refresh token with it", async () => {
+    const t = await getTokens(anna);
+    const uid = db.get<{ id: number }>("SELECT id FROM users WHERE username = 'anna'")!.id;
+    expect((await mcp(t.access_token)).statusCode).toBe(200);
+    expect((await req({ method: "POST", url: `/api/users/${uid}/reset`, cookie: root.cookie })).statusCode).toBe(200);
+    expect((await mcp(t.access_token)).statusCode).toBe(401);
+    expect((await post("/oauth/token", { grant_type: "refresh_token", client_id: t.id, refresh_token: t.refresh_token })).statusCode).toBe(400);
+    expect((await req({ url: "/api/account/authorizations", cookie: root.cookie })).json().authorizations).toEqual([]);
+  });
+
+  it("refuses a code that was approved before the person was disabled", async () => {
+    const id = await register();
+    const code = codeFrom((await consent(anna, id)).json().redirectTo);
+    const uid = db.get<{ id: number }>("SELECT id FROM users WHERE username = 'anna'")!.id;
+    await req({ method: "PUT", url: `/api/users/${uid}`, cookie: root.cookie, payload: { disabled: true } });
+    await req({ method: "PUT", url: `/api/users/${uid}`, cookie: root.cookie, payload: { disabled: false } });
+    expect((await post("/oauth/token", { grant_type: "authorization_code", client_id: id, code, redirect_uri: REDIRECT, code_verifier: VERIFIER })).statusCode).toBe(400);
+  });
+
   it("ends when the person is disabled, even if they are enabled again", async () => {
     const t = await getTokens(anna);
     const uid = db.get<{ id: number }>("SELECT id FROM users WHERE username = 'anna'")!.id;

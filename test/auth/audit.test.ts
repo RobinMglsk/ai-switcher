@@ -238,6 +238,10 @@ describe("detail sanitising", () => {
     expect(out.list).toEqual([{ secret: "[redacted]" }]);
     expect(out.status).toBe(200);
   });
+  it("keeps ids and yes/no facts whose names only look secret, but not a string under the same name", () => {
+    expect(JSON.parse(sanitizeDetail({ tokenId: 7, recoveryCode: true }))).toEqual({ tokenId: 7, recoveryCode: true });
+    expect(JSON.parse(sanitizeDetail({ tokenId: "aisw_1_x", recoveryCode: "abcde-fghij" }))).toEqual({ tokenId: "[redacted]", recoveryCode: "[redacted]" });
+  });
   it("keeps harmless key names such as the list of preset keys", () => {
     expect(JSON.parse(sanitizeDetail({ keys: ["c", "model"], restart: false }))).toEqual({ keys: ["c", "model"], restart: false });
   });

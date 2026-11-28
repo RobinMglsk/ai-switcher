@@ -58,7 +58,7 @@ export function run(argv: string[], configPath: string, out: (line: string) => v
     // the master key is only created when a command really needs it, so read-only commands leave no trace
     const service = () =>
       new AccountService({
-        db, users, sessions, tokens: new TokenStore(db), oauth: new OAuthStore(db), invites, masterKey: loadOrCreateMasterKey(join(dir, "secret.key")), origin: config.auth!.origin, issuer: config.auth!.issuer,
+        db, users, sessions, tokens: new TokenStore(db), oauth: new OAuthStore(db), invites, masterKey: loadOrCreateMasterKey(join(dir, "secret.key"), () => db.holdsMasterKeySecrets()), origin: config.auth!.origin, issuer: config.auth!.issuer,
         audit: { record: (e) => { audit.record(e); }, throttled: (_k, e) => { audit.record(e); } },
       });
     const link = (l: string) => (config.auth!.origin ? l : `${l}   (no "origin" in the config: put it after your site's address)`);

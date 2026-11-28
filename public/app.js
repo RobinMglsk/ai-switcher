@@ -53,7 +53,7 @@ function toast(msg, kind = "ok") {
 // ---- api ----
 async function api(path, method = "GET", body, retried = false) {
   const headers = {};
-  if (legacyToken) headers.authorization = `Bearer ${legacyToken}`;
+  if (legacyToken && mode === "legacy") headers.authorization = `Bearer ${legacyToken}`;
   if (body !== undefined) headers["content-type"] = "application/json";
   const res = await fetch(path, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
   if (res.status === 401 || res.status === 429) {
@@ -303,8 +303,12 @@ async function boot() {
   }
 
   let rejected = "";
-  if (session.authenticated) mode = "session";
-  else if (legacyToken) {
+  if (session.authenticated) {
+    mode = "session";
+    // a cookie session wins: an old shared token left in the browser would be sent as a bearer and override it
+    legacyToken = "";
+    localStorage.removeItem(LEGACY_KEY);
+  } else if (legacyToken) {
     const status = await fetch("/api/status", { headers: { authorization: `Bearer ${legacyToken}` } }).then((r) => r.status).catch(() => 0);
     if (status === 401 || status === 403 || status === 429) { rejected = status === 429 ? "too many attempts, wait a minute." : "token rejected."; legacyToken = ""; localStorage.removeItem(LEGACY_KEY); }
     else if (status > 0) mode = "legacy"; // reachable (the services may still be unhappy: the dashboard says so)

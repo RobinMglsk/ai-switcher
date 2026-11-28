@@ -16,6 +16,16 @@ describe("AuthDb", () => {
     db.close();
   });
 
+  it("knows whether anything depends on the master key", () => {
+    const db = AuthDb.open(":memory:");
+    expect(db.holdsMasterKeySecrets()).toBe(false);
+    db.run("INSERT INTO users (username, role, created_at) VALUES ('a', 'viewer', 1)");
+    expect(db.holdsMasterKeySecrets()).toBe(false); // a person with a passkey only needs no key
+    db.run("UPDATE users SET totp_secret_enc = 'v1.a.b.c'");
+    expect(db.holdsMasterKeySecrets()).toBe(true);
+    db.close();
+  });
+
   it("creates the file with mode 0600 in WAL mode with foreign keys on", () => {
     const path = join(dir, "nested/auth.db");
     const db = AuthDb.open(path);
