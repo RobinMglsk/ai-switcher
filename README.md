@@ -3,7 +3,7 @@
 </p>
 
 Web UI, REST API and MCP server to switch the GPU services on the AI box (for example `ai-box.local`) between
-**ComfyUI** and **llama.cpp**. They share one GPU and 31 GB of RAM, so the default is "one at a time":
+**ComfyUI** and **llama.cpp**. They share one GPU, and on unified-memory machines also the same RAM (see [Memory](#memory)), so the default is "one at a time":
 switching stops the other service first, then starts the wanted one and waits until it answers its health check.
 
 - Web UI: `http://<server>:8765/` (asks for the token, stored in the browser's localStorage)
@@ -57,6 +57,38 @@ claude mcp add --transport http ai-switch http://<server>:8765/mcp --header "Aut
 ```
 
 Smoke test: `AI_SWITCH_URL=http://<server>:8765/mcp AI_SWITCH_TOKEN=... node scripts/mcp-smoke.mjs`
+
+## Memory
+
+The three bars in the UI come from `/proc/meminfo` and `/sys/class/drm/card0/device/mem_info_*` (so the GPU must be `card0`;
+a missing file simply hides its bar).
+
+| Bar | Meaning |
+|---|---|
+| System RAM | What Linux can use for programs and the page cache |
+| GPU VRAM (reserved) | Memory carved out for the GPU in the BIOS ("UMA frame buffer"). Only the GPU can use it |
+| GPU shared memory (GTT) | System RAM the GPU is allowed to map. It is the same physical memory as System RAM, not an extra pool |
+
+On unified-memory APUs (for example AMD Strix Halo) the GPU and CPU share one pool of physical RAM, and the BIOS decides how much
+is reserved for the GPU. That matters for large models: **a model is read into system RAM before it reaches the GPU**, so with a
+big reservation (say 96 of 128 GB) a 40 GB model can be killed by the kernel's out-of-memory handler even though the GPU has room.
+It then shows up as the container dying and "Connection reset by peer" from ComfyUI.
+
+The usual fix is the opposite split:
+
+1. In the BIOS, set the dedicated GPU memory (UMA frame buffer) to the minimum.
+2. Let the GPU borrow system RAM through GTT with kernel boot parameters, for example for about 110 GiB:
+
+   ```
+   amdgpu.gttsize=112640 ttm.pages_limit=28835840
+   ```
+
+   `gttsize` is in MiB and `pages_limit` in 4 KiB pages (`GiB * 1024` and `GiB * 262144`). Leave headroom for the OS: the GPU
+   and the system compete for the same RAM. The parameter names and defaults depend on the kernel version, so check its documentation.
+3. Verify after the reboot: `MemTotal` is close to the full RAM, `mem_info_vram_total` is small, and `mem_info_gtt_total`
+   matches the limit you set. `cat /sys/module/ttm/parameters/pages_limit` shows the active page limit.
+
+Until then, prefer quantised models (for example GGUF) that fit in the system RAM, and keep one service running at a time.
 
 ## Config (`~/ai-switch/config.json` on the server, mounted read-only)
 
