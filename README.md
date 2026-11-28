@@ -214,9 +214,11 @@ does the mounts for you when the paths exist on the server (`MODELS_DIR`, `COMFY
 | `PUT /api/models/presets/:name` | `{"entries": {...}, "restart": true}` replaces the keys of a preset (`*` edits the defaults) |
 | `DELETE /api/models/presets/:name[?restart=true]` | Remove a preset (the model file stays) |
 | `POST /api/models/presets/:name/bench` | Start a tokens-per-second benchmark in the background (202). Needs llama.cpp running; permission `services.control`, no step-up |
+| `POST /api/models/presets/:name/load` | Make llama.cpp serve a preset: switches to the llama mode when it is off (stops ComfyUI), otherwise restarts llama.cpp (`?restart=false` keeps it), waits until it is ready, asks the router to load the preset and answers with `loaded` (id, context size, whether the size came from the server or the preset). Refuses a preset with problems (409). Can take minutes; permission `services.control` |
+| `GET /api/models/loaded` | What llama.cpp has in memory now (router `/models` and `/props`, or a single-model server) with context sizes |
 | `GET /api/models/bench` | Results per preset (newest first, up to 10, with the settings and quantisation measured) and the running or last job |
 
-MCP tools: `list_models`, `download_model`, `get_downloads`, `cancel_download`, `delete_model`, `get_presets`, `get_benchmarks`, `benchmark_preset`, `save_preset`, `create_preset`, `remove_preset`.
+MCP tools: `list_models`, `download_model`, `get_downloads`, `cancel_download`, `delete_model`, `get_presets`, `get_loaded_model`, `load_preset`, `get_benchmarks`, `benchmark_preset`, `save_preset`, `create_preset`, `remove_preset`.
 
 **Benchmark.** Each preset card has a Benchmark button. It sends the same fixed prompt (about 90 tokens, 128 generated, temperature 0, prompt cache off) to
 llama.cpp with the preset name as `model`, once as a discarded warm-up (this loads the model, so it can take minutes) and three times measured, and stores the

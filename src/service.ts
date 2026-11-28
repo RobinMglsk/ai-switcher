@@ -151,6 +151,16 @@ export class ServiceManager {
     }
   }
 
+  /** Mode that starts this container (preferring one that stops nothing else than the other services), or null */
+  modeStarting(name: string): string | null {
+    return Object.entries(this.config.modes).find(([, m]) => m.start.length === 1 && m.start[0] === name)?.[0] ?? null;
+  }
+
+  /** Waits until the health url of these containers answers; false on timeout */
+  waitUntilReady(name: string, timeoutMs: number): Promise<boolean> {
+    return this.waitReady([name], timeoutMs);
+  }
+
   private async waitReady(names: string[], timeoutMs: number): Promise<boolean> {
     const targets = names.map((n) => this.container(n)).filter((c) => c.healthUrl);
     const deadline = Date.now() + timeoutMs;
