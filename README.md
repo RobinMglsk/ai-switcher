@@ -20,10 +20,21 @@ switching stops the other service first, then starts the wanted one and waits un
     <td width="50%"><img src="docs/screenshots/logs.png" alt="Container logs in the web UI"><br><sub>Logs, memory use and per-service controls.</sub></td>
   </tr>
   <tr>
+    <td width="50%"><img src="docs/screenshots/light.png" alt="Light theme"><br><sub>Light theme (dark is the default, Auto follows the system).</sub></td>
     <td width="50%"><img src="docs/screenshots/mobile.png" alt="Mobile layout"><br><sub>Works on a phone.</sub></td>
-    <td width="50%"><img src="docs/screenshots/login.png" alt="Token prompt"><br><sub>Everything is behind a bearer token.</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/login.png" alt="Token prompt"><br><sub>Everything is behind a bearer token.</sub></td>
   </tr>
 </table>
+
+**UI notes**
+
+- Styled after the MGLSK "cyber terminal" look: near-black with one neon accent, square corners, hard shadows, a mono "system voice" and serif section headings, with faint scanlines and grain on the page background.
+- The **Dark / Light / Auto** button switches the theme and is remembered in the browser.
+- Keyboard friendly (skip link, visible focus ring, `aria-pressed` on the active mode); an automated axe scan (WCAG 2.2 AA) reports no violations in either theme.
+- Fonts are bundled in `public/fonts` (Archivo, Instrument Serif, JetBrains Mono) under the SIL Open Font License, so the UI makes no external requests. Their licence texts sit next to the files.
+
 
 <sub>Screenshots come from the built-in demo server (simulated containers), see <a href="#develop">Develop</a>.</sub>
 

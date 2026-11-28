@@ -1,38 +1,66 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme-resolved="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
   <title>AI Switch</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/JetBrainsMono-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/Archivo-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header>
-    <h1><span class="mark">&#10022;</span> AI SWITCH</h1>
-    <button id="logout" class="ghost" hidden>Sign out</button>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">
+        <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true" focusable="false">
+          <line x1="7" y1="16" x2="22" y2="22" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2.5 2.5" opacity=".45"/>
+          <line x1="7" y1="16" x2="22" y2="10" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"/>
+          <circle cx="7" cy="16" r="3" fill="currentColor"/>
+          <circle cx="24" cy="9" r="3.2" fill="currentColor"/>
+          <circle cx="24" cy="23" r="3" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".6"/>
+        </svg>
+      </span>
+      <h1 class="brand-name">AI Switch</h1>
+    </div>
+    <div class="topbar-actions">
+      <button id="theme" class="btn btn-ghost" type="button" title="Theme: dark, light or follow the system">Dark</button>
+      <button id="logout" class="btn btn-ghost" type="button" hidden>Sign out</button>
+    </div>
   </header>
 
-  <main>
-    <section id="login" hidden>
-      <h2>Access token</h2>
-      <form id="login-form">
-        <input id="token" type="password" autocomplete="current-password" placeholder="Bearer token" required>
-        <button type="submit">Connect</button>
-      </form>
-      <p id="login-error" class="error"></p>
+  <main id="main">
+    <section id="login" class="term" hidden>
+      <div class="term-bar">auth</div>
+      <div class="term-body">
+        <p class="prompt"><span>$</span> ai-switch login</p>
+        <form id="login-form">
+          <label class="label" for="token">bearer token</label>
+          <div class="row">
+            <input id="token" type="password" autocomplete="current-password" placeholder="paste token" required>
+            <button class="btn btn-primary" type="submit">Connect</button>
+          </div>
+        </form>
+        <p id="login-error" class="error" role="alert"></p>
+      </div>
     </section>
 
     <section id="dash" hidden>
-      <p id="message" class="message" role="status"></p>
+      <div id="message" class="alert" role="status" hidden></div>
 
-      <h2>Mode</h2>
-      <div id="modes" class="modes"></div>
+      <div class="section-head"><h2>Mode</h2><p class="comment">stops the other service first, then starts the wanted one</p></div>
+      <div id="modes" class="modes" role="group" aria-label="Mode"></div>
 
-      <h2>Services</h2>
+      <hr>
+      <div class="section-head"><h2>Services</h2><p class="comment">start, stop, restart, read the logs</p></div>
       <div id="containers" class="cards"></div>
 
-      <h2>Memory</h2>
+      <hr>
+      <div class="section-head"><h2>Memory</h2><p class="comment">system ram, gpu vram and gtt</p></div>
       <div id="memory" class="meters"></div>
     </section>
   </main>

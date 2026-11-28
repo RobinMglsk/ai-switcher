@@ -15,13 +15,28 @@ export interface AppOptions {
 }
 
 const CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; " +
+  "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; " +
   "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-const STATIC: Record<string, { file: string; type: string }> = {
+/** Only these files are ever served from the public directory. */
+export const FONT_FILES = [
+  "Archivo-normal.woff2",
+  "InstrumentSerif-normal.woff2",
+  "InstrumentSerif-italic.woff2",
+  "JetBrainsMono-normal.woff2",
+] as const;
+
+const LONG_CACHE = "public, max-age=604800, immutable";
+
+const STATIC: Record<string, { file: string; type: string; cache?: string }> = {
   "/": { file: "index.html", type: "text/html; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+  "/theme.js": { file: "theme.js", type: "text/javascript; charset=utf-8" },
   "/style.css": { file: "style.css", type: "text/css; charset=utf-8" },
+  "/favicon.svg": { file: "favicon.svg", type: "image/svg+xml", cache: LONG_CACHE },
+  ...Object.fromEntries(
+    FONT_FILES.map((f) => [`/fonts/${f}`, { file: `fonts/${f}`, type: "font/woff2", cache: LONG_CACHE }]),
+  ),
 };
 
 const ACTIONS = new Set<ContainerAction>(["start", "stop", "restart"]);
@@ -37,7 +52,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   app.addHook("onSend", async (_req, reply) => {
     reply.header("x-content-type-options", "nosniff");
     reply.header("referrer-policy", "no-referrer");
-    reply.header("cache-control", "no-store");
+    if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
   });
 
   app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
@@ -49,9 +64,12 @@ export function buildApp(opts: AppOptions): FastifyInstance {
 
   // ---- public: health + static UI (the UI holds no secrets; every action needs the token)
   app.get("/healthz", async () => ({ ok: true }));
-  for (const [route, { file, type }] of Object.entries(STATIC)) {
+  for (const [route, { file, type, cache }] of Object.entries(STATIC)) {
     const body = readFileSync(join(opts.publicDir, file));
-    app.get(route, async (_req, reply) => reply.header("content-security-policy", CSP).type(type).send(body));
+    app.get(route, async (_req, reply) => {
+      if (cache) reply.header("cache-control", cache);
+      return reply.header("content-security-policy", CSP).type(type).send(body);
+    });
   }
 
   // ---- everything under /api and /mcp needs the bearer token
