@@ -130,6 +130,8 @@ section.term { margin-top: 32px; max-width: 560px; }
 .prompt span { color: var(--accent); }
 .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: stretch; }
 pre.logs { margin: 0; max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: 400 .75rem/1.55 var(--mono); color: var(--muted); }
+.qr-box { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.qr-box svg { border: 1px solid var(--accent); max-width: 100%; height: auto; }
 .error { margin: 12px 0 0; min-height: 1.4em; color: var(--danger); font: 400 .8rem var(--mono); }
 
 /* ---- alert ---- */

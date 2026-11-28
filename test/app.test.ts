@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import { FONT_FILES, buildApp } from "../src/app.js";
 import { FailureLimiter } from "../src/auth/legacy.js";
@@ -81,6 +82,12 @@ describe("public routes", () => {
     expect(r.headers["content-security-policy"]).toContain("font-src 'self'");
     for (const asset of ["/app.js", "/theme.js", "/ui.js", "/models.js", "/style.css", "/favicon.svg"]) {
       expect((await app.inject({ url: asset })).statusCode, asset).toBe(200);
+    }
+  });
+
+  it("serves every script and stylesheet in public/ (a missing route breaks the whole UI)", async () => {
+    for (const f of readdirSync("public").filter((n) => /\.(js|css)$/.test(n))) {
+      expect((await app.inject({ url: `/${f}` })).statusCode, f).toBe(200);
     }
   });
 

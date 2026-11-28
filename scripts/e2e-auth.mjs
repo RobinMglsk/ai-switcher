@@ -84,6 +84,8 @@ try {
   await page.click("#add-password-form button");
   await page.waitForSelector(".secret");
   const secret = (await page.textContent(".secret")).trim();
+  const qr = await page.$eval(".qr-box svg", (n) => ({ w: n.getBoundingClientRect().width, path: n.querySelector("path")?.getAttribute("d")?.length ?? 0 })).catch(() => null);
+  rec("authenticator setup shows a QR code", !!qr && qr.w > 100 && qr.path > 200, JSON.stringify(qr));
   await page.fill("input[autocomplete=one-time-code]", codeNow(secret));
   await page.click("text=Finish");
   await page.waitForSelector("#codes-ack");

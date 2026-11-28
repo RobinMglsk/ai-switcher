@@ -1,4 +1,4 @@
-import { el, field, secretBox } from "/ui.js";
+import { el, field, qrBox, secretBox } from "/ui.js";
 import { createPasskey, getPasskey, passkeysSupported } from "/webauthn.js";
 
 const post = (path, body) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) }).then(async (r) => {
@@ -43,6 +43,7 @@ function otpSetup(start, onCode, box, submitLabel) {
   const submit = el("button", { type: "submit", class: "btn btn-primary" }, submitLabel);
   const form = el("form", { class: "stack" },
     note("Add this key to an authenticator app (1Password, Aegis, Google Authenticator, ...), then type the 6-digit code it shows."),
+    qrBox(start.otpauthUrl),
     secretBox(start.secret, { label: "copy key" }),
     el("p", { class: "note" }, el("a", { href: start.otpauthUrl }, "Open in an authenticator app on this device")),
     code.row, submit);
