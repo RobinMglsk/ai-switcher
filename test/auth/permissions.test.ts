@@ -21,7 +21,7 @@ describe("role table", () => {
   });
 
   it("keeps the dangerous permissions away from viewers and operators", () => {
-    for (const perm of ["models.delete", "users.read", "users.manage", "audit.read", "tokens.manage.all"] as const) {
+    for (const perm of ["models.delete", "users.read", "users.manage", "audit.read", "tokens.manage.all", "backup.create"] as const) {
       expect(ROLE_PERMISSIONS.viewer.has(perm), `viewer ${perm}`).toBe(false);
       expect(ROLE_PERMISSIONS.operator.has(perm), `operator ${perm}`).toBe(false);
     }
@@ -31,7 +31,7 @@ describe("role table", () => {
   });
 
   it("requires step-up for deleting models, writing presets and managing users, and only those", () => {
-    expect([...STEP_UP_PERMISSIONS].sort()).toEqual(["models.delete", "presets.write", "users.manage"]);
+    expect([...STEP_UP_PERMISSIONS].sort()).toEqual(["backup.create", "models.delete", "presets.write", "users.manage"]);
     expect(needsStepUp("models.delete")).toBe(true);
     expect(needsStepUp("status.read")).toBe(false);
   });

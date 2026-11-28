@@ -69,12 +69,39 @@ async function api(path, method = "GET", body, retried = false) {
   return data;
 }
 
+/** Fetch a file (a backup) with the same sign-in and step-up handling as api(), and hand it to the browser as a download. */
+async function download(path, retried = false) {
+  const headers = {};
+  if (legacyToken && mode === "legacy") headers.authorization = `Bearer ${legacyToken}`;
+  const res = await fetch(path, { headers });
+  if (res.status === 401 || res.status === 429) {
+    await showLogin(res.status === 429 ? "too many attempts, wait a minute." : mode === "legacy" ? "token rejected." : "your session ended: sign in again.");
+    throw new Error("auth");
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 403 && data.error === "step_up_required" && !retried) {
+      await confirmIdentity();
+      return download(path, true);
+    }
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "download";
+  const url = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return name;
+}
+
 async function confirmIdentity() {
   const a = await fetch("/api/account").then((r) => r.json());
   await stepUpDialog({ methods: session.methods, hasPasskey: (a.passkeys ?? []).length > 0, hasPassword: a.passwordLogin === true });
 }
 
-const ctx = { api, toast, session: () => session, signedIn: () => boot() };
+const ctx = { api, download, toast, session: () => session, signedIn: () => boot() };
 const auth = createAuth({ ctx });
 
 /** The sign-in state. A server without an `auth` block has no accounts: it only knows the shared token. */

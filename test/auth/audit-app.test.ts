@@ -264,3 +264,32 @@ describe("MCP calls are audited with the same actor", () => {
     expect(events().find((e) => e.action === "container.stop")).toMatchObject({ target: "llama", outcome: "allowed", actor: { kind: "oauth", name: "user-operator" }, detail: { via: "mcp" } });
   });
 });
+
+describe("backup endpoint", () => {
+  beforeEach(() => {
+    writeFileSync(join(dir, "secret.key"), "K".repeat(43) + "\n");
+    app = make({ backup: { db, keyPath: join(dir, "secret.key"), presetsFile: join(dir, "models.ini") } });
+  });
+
+  it("is admin only, and every download is audited", async () => {
+    expect((await inject("GET", "/api/backup", "viewer")).statusCode).toBe(403);
+    expect((await inject("GET", "/api/backup", "operator")).statusCode).toBe(403);
+    expect((await app.inject({ url: "/api/backup" })).statusCode).toBe(401);
+    const res = await inject("GET", "/api/backup", "admin");
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["content-type"]).toBe("application/gzip");
+    expect(res.headers["content-disposition"]).toMatch(/^attachment; filename="ai-switch-backup-\d{8}T\d{6}Z\.tar\.gz"$/);
+    expect(res.rawPayload.subarray(0, 2)).toEqual(Buffer.from([0x1f, 0x8b]));
+    expect(events().at(-1)).toMatchObject({ action: "backup.create", outcome: "allowed" });
+  });
+
+  it("is not available to a token scope, only to a role", async () => {
+    const { SCOPE_PERMISSIONS } = await import("../../src/auth/permissions.js");
+    for (const perms of Object.values(SCOPE_PERMISSIONS)) expect(perms).not.toContain("backup.create");
+  });
+
+  it("does not exist without a backup source", async () => {
+    app = make();
+    expect((await inject("GET", "/api/backup", "admin")).statusCode).toBe(404);
+  });
+});
