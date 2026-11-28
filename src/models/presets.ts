@@ -35,7 +35,7 @@ export class PresetService {
     private readonly store: ModelStore,
   ) {}
 
-  private toStorePath(containerPath: string): string | null {
+  toStorePath(containerPath: string): string | null {
     const prefix = this.cfg.containerPrefix.replace(/\/+$/, "") + "/";
     return containerPath.startsWith(prefix) ? containerPath.slice(prefix.length) : null;
   }

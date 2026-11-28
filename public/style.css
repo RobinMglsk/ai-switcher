@@ -271,3 +271,10 @@ input[type="checkbox"] { min-width: 0; flex: none; padding: 0; }
 .bench-table { width: 100%; border-collapse: collapse; font: 400 .8rem var(--mono); }
 .bench-table th, .bench-table td { text-align: left; padding: 6px 10px 6px 0; border-bottom: 1px dashed var(--border-strong); }
 .loaded-model { margin-right: 14px; }
+
+.info-panel { padding: 12px 0; display: grid; gap: 10px; }
+.info-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 24px; margin: 0; }
+.info-row { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); padding: 4px 0; font: 400 .78rem var(--mono); }
+.info-row dt { color: var(--muted); }
+.info-row dd { margin: 0; text-align: right; }
+.info-panel .kv.add { grid-template-columns: auto 10rem auto; }
