@@ -25,4 +25,39 @@ describe("config", () => {
   it("rejects an empty container list", () => {
     expect(() => parseConfig({ containers: [], modes: {} })).toThrow();
   });
+
+  describe("models block", () => {
+    const models = {
+      stores: [
+        { id: "llama", label: "llama.cpp", dir: "/models", extensions: [".gguf"], service: "plain" },
+        { id: "comfy", label: "ComfyUI", dir: "/comfy-models", extensions: [".safetensors"], folders: ["vae", "loras"] },
+      ],
+      presets: { file: "/config/models.ini", service: "llama", store: "llama" },
+    };
+    const withModels = (m: unknown) => ({ ...testConfig, models: m });
+
+    it("accepts a valid models block and fills in the defaults", () => {
+      const cfg = parseConfig(withModels(models));
+      expect(cfg.models?.download).toEqual({ hosts: ["huggingface.co", "hf.co"], minFreeGiB: 20, tokenEnv: "HF_TOKEN" });
+      expect(cfg.models?.presets).toMatchObject({ containerPrefix: "/models", keepBackups: 10 });
+    });
+
+    it("is optional", () => {
+      expect(parseConfig(testConfig).models).toBeUndefined();
+    });
+
+    it.each([
+      ["a store that references an unknown container", { ...models, stores: [{ ...models.stores[0]!, service: "ghost" }, models.stores[1]!] }, /unknown container "ghost"/],
+      ["presets that reference an unknown container", { ...models, presets: { ...models.presets, service: "ghost" } }, /unknown container "ghost"/],
+      ["presets that reference an unknown store", { ...models, presets: { ...models.presets, store: "nope" } }, /unknown store "nope"/],
+      ["duplicate store ids", { ...models, stores: [models.stores[0]!, models.stores[0]!] }, /duplicate model store ids/],
+      ["a relative store directory", { ...models, stores: [{ ...models.stores[0]!, dir: "models" }] }, /absolute/],
+      ["a relative preset file", { ...models, presets: { ...models.presets, file: "models.ini" } }, /absolute/],
+      ["an extension without a dot", { ...models, stores: [{ ...models.stores[0]!, extensions: ["gguf"] }] }, /extensions look like/],
+      ["a folder name that could escape", { ...models, stores: [{ ...models.stores[1]!, folders: ["../etc"] }] }, /./],
+      ["no stores", { ...models, stores: [] }, /./],
+    ])("rejects %s", (_name, block, message) => {
+      expect(() => parseConfig(withModels(block))).toThrow(message);
+    });
+  });
 });

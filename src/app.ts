@@ -3,11 +3,15 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { bearerFrom, FailureLimiter, MIN_TOKEN_LENGTH, tokenMatches } from "./auth.js";
+import { z } from "zod";
 import { createMcpServer } from "./mcp.js";
+import type { ModelService } from "./models/service.js";
 import { AppError, type ContainerAction, type ServiceManager } from "./service.js";
 
 export interface AppOptions {
   manager: ServiceManager;
+  /** Model downloads and llama.cpp presets. The /api/models routes only exist when this is set */
+  models?: ModelService;
   token: string;
   publicDir: string;
   logger?: boolean;
@@ -32,6 +36,8 @@ const STATIC: Record<string, { file: string; type: string; cache?: string }> = {
   "/": { file: "index.html", type: "text/html; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
   "/theme.js": { file: "theme.js", type: "text/javascript; charset=utf-8" },
+  "/ui.js": { file: "ui.js", type: "text/javascript; charset=utf-8" },
+  "/models.js": { file: "models.js", type: "text/javascript; charset=utf-8" },
   "/style.css": { file: "style.css", type: "text/css; charset=utf-8" },
   "/favicon.svg": { file: "favicon.svg", type: "image/svg+xml", cache: LONG_CACHE },
   ...Object.fromEntries(
@@ -40,6 +46,22 @@ const STATIC: Record<string, { file: string; type: string; cache?: string }> = {
 };
 
 const ACTIONS = new Set<ContainerAction>(["start", "stop", "restart"]);
+
+const entriesSchema = z.record(z.string().max(60), z.string().max(1000)).refine((o) => Object.keys(o).length <= 60, "too many keys");
+const downloadBody = z
+  .object({ store: z.string().max(60), folder: z.string().max(120).optional(), repo: z.string().max(200), file: z.string().max(1024), revision: z.string().max(120).optional() })
+  .strict();
+const presetBody = z.object({ entries: entriesSchema, restart: z.boolean().optional() }).strict();
+const createPresetBody = z.object({ name: z.string().max(80), entries: entriesSchema, restart: z.boolean().optional() }).strict();
+
+function parseBody<S extends z.ZodTypeAny>(schema: S, body: unknown): z.infer<S> {
+  const r = schema.safeParse(body ?? {});
+  if (r.success) return r.data;
+  const first = r.error.issues[0];
+  throw new AppError(`invalid request: ${first?.path.join(".") || "body"} ${first?.message ?? ""}`.trim(), 400);
+}
+
+const flag = (v: string | undefined) => v === "true" || v === "1";
 
 export function buildApp(opts: AppOptions): FastifyInstance {
   if (opts.token.length < MIN_TOKEN_LENGTH) {
@@ -61,6 +83,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     app.log.error(err);
     return reply.code(500).send({ error: "internal error" });
   });
+  app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "not found" }));
 
   // ---- public: health + static UI (the UI holds no secrets; every action needs the token)
   app.get("/healthz", async () => ({ ok: true }));
@@ -110,10 +133,48 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     return { name: req.params.name, logs };
   });
 
+  // ---- models: downloads, files and llama.cpp presets (only when configured)
+  const models = opts.models;
+  if (models) {
+    app.get("/api/models", async () => models.overview());
+
+    app.get("/api/models/downloads", async () => ({ downloads: models.downloads.list() }));
+    app.post("/api/models/downloads", async (req, reply) => {
+      const job = await models.startDownload(parseBody(downloadBody, req.body));
+      return reply.code(202).send(job);
+    });
+    app.delete<{ Params: { id: string }; Querystring: { discard?: string } }>("/api/models/downloads/:id", async (req) => {
+      const job = models.downloads.get(req.params.id);
+      if (!job) throw new AppError(`unknown download "${req.params.id}"`, 404);
+      if (job.status === "queued" || job.status === "downloading") return models.downloads.cancel(req.params.id, { discard: flag(req.query.discard) });
+      models.downloads.dismiss(req.params.id);
+      return job;
+    });
+
+    app.delete<{ Querystring: { store?: string; path?: string; force?: string } }>("/api/models/files", async (req) => {
+      const { store, path } = req.query;
+      if (!store || !path) throw new AppError("store and path are required", 400);
+      return { deleted: await models.deleteFile(store, path, { force: flag(req.query.force) }) };
+    });
+
+    app.get("/api/models/presets", async () => models.presetState());
+    app.post("/api/models/presets", async (req, reply) => {
+      const b = parseBody(createPresetBody, req.body);
+      return reply.code(201).send(await models.createPreset(b.name, b.entries, { restart: b.restart }));
+    });
+    app.put<{ Params: { name: string } }>("/api/models/presets/:name", async (req) => {
+      const b = parseBody(presetBody, req.body);
+      return models.savePreset(req.params.name, b.entries, { restart: b.restart });
+    });
+    app.delete<{ Params: { name: string }; Querystring: { restart?: string } }>("/api/models/presets/:name", async (req) =>
+      models.removePreset(req.params.name, { restart: flag(req.query.restart) }),
+    );
+  }
+
   // ---- MCP (streamable HTTP, stateless)
   app.post("/mcp", async (req, reply) => {
     reply.hijack();
-    const server = createMcpServer(manager);
+    const server = createMcpServer(manager, models);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.raw.on("close", () => {
       void transport.close();

@@ -1,0 +1,245 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { buildApp } from "../../src/app.js";
+import type { ModelsConfig } from "../../src/config.js";
+import { ModelService } from "../../src/models/service.js";
+import { ServiceManager } from "../../src/service.js";
+import { FakeDocker, fakeSystem, testConfig } from "../helpers.js";
+
+const TOKEN = "test-token-1234567890";
+const auth = { authorization: `Bearer ${TOKEN}` };
+const PAYLOAD = Buffer.alloc(200_000, 7);
+const SHA = createHash("sha256").update(PAYLOAD).digest("hex");
+
+let hf: http.Server;
+let hfBase: string;
+let dir: string;
+let ini: string;
+let docker: FakeDocker;
+let app: ReturnType<typeof buildApp>;
+let models: ModelService;
+
+const INI = `[*]\nflash-attn = on\n\n[qwen]\nmodel = /models/qwen/q8.gguf\nc = 131072\n`;
+
+beforeAll(async () => {
+  hf = http.createServer((req, res) => {
+    if (req.url?.includes("/resolve/")) return void res.writeHead(302, { location: "/cdn/x", "x-linked-etag": `"${SHA}"` }).end();
+    res.writeHead(200, { "content-length": String(PAYLOAD.length) }).end(PAYLOAD);
+  });
+  await new Promise<void>((r) => hf.listen(0, "127.0.0.1", r));
+  hfBase = `http://127.0.0.1:${(hf.address() as AddressInfo).port}`;
+});
+afterAll(() => new Promise((r) => hf.close(r)));
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "aisw-api-"));
+  mkdirSync(join(dir, "llama/qwen"), { recursive: true });
+  mkdirSync(join(dir, "comfy"), { recursive: true });
+  writeFileSync(join(dir, "llama/qwen/q8.gguf"), "x");
+  ini = join(dir, "models.ini");
+  writeFileSync(ini, INI);
+  docker = new FakeDocker();
+  const manager = new ServiceManager(testConfig, docker, fakeSystem, { probe: async () => true, sleep: async () => {} });
+  const config = {
+    stores: [
+      { id: "llama", label: "llama.cpp", dir: join(dir, "llama"), extensions: [".gguf"], service: "llama" },
+      { id: "comfy", label: "ComfyUI", dir: join(dir, "comfy"), extensions: [".safetensors"], folders: ["vae", "loras"], service: "comfy" },
+    ],
+    presets: { file: ini, service: "llama", store: "llama", containerPrefix: "/models", backupDir: join(dir, "bak"), keepBackups: 5 },
+    download: { hosts: ["127.0.0.1"], minFreeGiB: 0, tokenEnv: "HF_TOKEN" },
+  } as ModelsConfig;
+  models = new ModelService({ config, manager, env: {}, baseUrl: hfBase, allowInsecure: true });
+  app = buildApp({ manager, models, token: TOKEN, publicDir: "public" });
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const api = (method: "GET" | "POST" | "PUT" | "DELETE", url: string, payload?: unknown) =>
+  app.inject({ method, url, headers: auth, ...(payload === undefined ? {} : { payload: payload as object }) });
+
+async function untilDone(id: string) {
+  for (let i = 0; i < 200; i++) {
+    const j = models.downloads.get(id)!;
+    if (j.status !== "queued" && j.status !== "downloading") return j;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error("download did not finish");
+}
+
+describe("auth", () => {
+  it("protects every model route", async () => {
+    for (const [method, url] of [
+      ["GET", "/api/models"], ["POST", "/api/models/downloads"], ["GET", "/api/models/downloads"], ["DELETE", "/api/models/downloads/x"],
+      ["DELETE", "/api/models/files?store=llama&path=a.gguf"], ["GET", "/api/models/presets"], ["POST", "/api/models/presets"],
+      ["PUT", "/api/models/presets/qwen"], ["DELETE", "/api/models/presets/qwen"],
+    ] as const) {
+      expect((await app.inject({ method, url })).statusCode, `${method} ${url}`).toBe(401);
+    }
+    expect(existsSync(join(dir, "llama/qwen/q8.gguf"))).toBe(true);
+  });
+
+  it("has no model routes when models are not configured", async () => {
+    const bare = buildApp({ manager: new ServiceManager(testConfig, docker, fakeSystem), token: TOKEN, publicDir: "public" });
+    const r = await bare.inject({ url: "/api/models", headers: auth });
+    expect(r.statusCode).toBe(404);
+    expect(r.json()).toEqual({ error: "not found" });
+  });
+});
+
+describe("overview", () => {
+  it("lists stores, files, usage, free space and preset state", async () => {
+    const j = (await api("GET", "/api/models")).json();
+    expect(j.stores.map((s: { id: string }) => s.id)).toEqual(["llama", "comfy"]);
+    expect(j.stores[0].files).toEqual([expect.objectContaining({ path: "qwen/q8.gguf", usedBy: ["qwen"], partial: false })]);
+    expect(j.stores[0].freeBytes).toBeGreaterThan(0);
+    expect(j.presets).toEqual({ enabled: true, writable: true, service: "llama", running: false });
+    expect(j.hasToken).toBe(false);
+    expect(JSON.stringify(j)).not.toContain(dir); // no host paths leak
+  });
+});
+
+describe("downloads", () => {
+  it("rejects malformed bodies", async () => {
+    for (const body of [{}, { store: "comfy" }, { store: "comfy", repo: "a/b", file: "x.safetensors", extra: 1 }, { store: 5, repo: "a/b", file: "x" }]) {
+      expect((await api("POST", "/api/models/downloads", body)).statusCode, JSON.stringify(body)).toBe(400);
+    }
+    expect((await api("POST", "/api/models/downloads", { store: "nope", repo: "a/b", file: "x.safetensors" })).statusCode).toBe(404);
+    expect((await api("POST", "/api/models/downloads", { store: "comfy", folder: "vae", repo: "a/b", file: "x.exe" })).statusCode).toBe(400);
+  });
+
+  it("downloads a file end to end and shows it in the overview", async () => {
+    const r = await api("POST", "/api/models/downloads", { store: "comfy", folder: "vae", repo: "org/repo", file: "ae.safetensors" });
+    expect(r.statusCode).toBe(202);
+    const done = await untilDone(r.json().id);
+    expect(done).toMatchObject({ status: "done", verified: true, path: "vae/ae.safetensors" });
+    expect(readFileSync(join(dir, "comfy/vae/ae.safetensors")).equals(PAYLOAD)).toBe(true);
+    const files = (await api("GET", "/api/models")).json().stores[1].files;
+    expect(files).toEqual([expect.objectContaining({ path: "vae/ae.safetensors", sizeBytes: PAYLOAD.length })]);
+    expect((await api("GET", "/api/models/downloads")).json().downloads).toHaveLength(1);
+    expect((await api("POST", "/api/models/downloads", { store: "comfy", folder: "vae", repo: "org/repo", file: "ae.safetensors" })).statusCode).toBe(409);
+  });
+
+  it("dismisses finished downloads and 404s unknown ones", async () => {
+    const id = (await api("POST", "/api/models/downloads", { store: "comfy", folder: "loras", repo: "org/repo", file: "l.safetensors" })).json().id;
+    await untilDone(id);
+    expect((await api("DELETE", `/api/models/downloads/${id}`)).statusCode).toBe(200);
+    expect((await api("GET", "/api/models/downloads")).json().downloads).toEqual([]);
+    expect((await api("DELETE", `/api/models/downloads/${id}`)).statusCode).toBe(404);
+  });
+});
+
+describe("deleting files", () => {
+  it("needs both parameters and refuses traversal and non-model files", async () => {
+    expect((await api("DELETE", "/api/models/files?store=llama")).statusCode).toBe(400);
+    expect((await api("DELETE", "/api/models/files?store=llama&path=../../etc/passwd")).statusCode).toBe(400);
+    expect((await api("DELETE", "/api/models/files?store=llama&path=%2Fetc%2Fpasswd")).statusCode).toBe(400);
+    expect((await api("DELETE", "/api/models/files?store=llama&path=qwen")).statusCode).toBe(400);
+    expect((await api("DELETE", "/api/models/files?store=ghost&path=a.gguf")).statusCode).toBe(404);
+    expect((await api("DELETE", "/api/models/files?store=llama&path=nope.gguf")).statusCode).toBe(404);
+  });
+
+  it("protects models in use unless forced", async () => {
+    const r = await api("DELETE", "/api/models/files?store=llama&path=qwen/q8.gguf");
+    expect(r.statusCode).toBe(409);
+    expect(r.json().error).toContain("qwen");
+    expect(existsSync(join(dir, "llama/qwen/q8.gguf"))).toBe(true);
+    expect((await api("DELETE", "/api/models/files?store=llama&path=qwen/q8.gguf&force=true")).json()).toEqual({ deleted: ["qwen/q8.gguf"] });
+  });
+});
+
+describe("presets", () => {
+  it("reads, creates, saves and removes presets", async () => {
+    expect((await api("GET", "/api/models/presets")).json()).toMatchObject({ defaults: { "flash-attn": "on" }, presets: [{ name: "qwen", problems: [] }], modelPaths: ["/models/qwen/q8.gguf"] });
+    const created = await api("POST", "/api/models/presets", { name: "small", entries: { model: "/models/qwen/q8.gguf", c: "4096" } });
+    expect(created.statusCode).toBe(201);
+    expect(readFileSync(ini, "utf8")).toBe(INI + "\n[small]\nmodel = /models/qwen/q8.gguf\nc = 4096\n");
+    const saved = await api("PUT", "/api/models/presets/small", { entries: { model: "/models/qwen/q8.gguf", c: "8192" } });
+    expect(saved.json()).toMatchObject({ restarted: false });
+    expect(readFileSync(ini, "utf8")).toContain("c = 8192");
+    expect((await api("DELETE", "/api/models/presets/small")).statusCode).toBe(200);
+    expect(readFileSync(ini, "utf8")).toBe(INI);
+  });
+
+  it("restarts llama.cpp on request when it runs", async () => {
+    docker.states.set("llama", "running");
+    const r = await api("PUT", "/api/models/presets/qwen", { entries: { model: "/models/qwen/q8.gguf", c: "1000" }, restart: true });
+    expect(r.json().restarted).toBe(true);
+    expect(docker.calls).toContain("restart:llama");
+  });
+
+  it("validates bodies, names and paths", async () => {
+    expect((await api("POST", "/api/models/presets", { name: "x" })).statusCode).toBe(400);
+    expect((await api("POST", "/api/models/presets", { name: "x", entries: { model: 5 } })).statusCode).toBe(400);
+    expect((await api("POST", "/api/models/presets", { name: "x", entries: { model: "/models/a.gguf" }, surprise: true })).statusCode).toBe(400);
+    expect((await api("POST", "/api/models/presets", { name: "bad name", entries: { model: "/models/a.gguf" } })).statusCode).toBe(400);
+    expect((await api("POST", "/api/models/presets", { name: "x", entries: { model: "/etc/passwd" } })).statusCode).toBe(400);
+    expect((await api("POST", "/api/models/presets", { name: "qwen", entries: { model: "/models/a.gguf" } })).statusCode).toBe(409);
+    expect((await api("PUT", "/api/models/presets/ghost", { entries: { model: "/models/a.gguf" } })).statusCode).toBe(404);
+    expect(readFileSync(ini, "utf8")).toBe(INI);
+  });
+});
+
+describe("MCP model tools", () => {
+  let server: http.Server;
+  let url: URL;
+  beforeEach(async () => {
+    const real = buildApp({ manager: new ServiceManager(testConfig, docker, fakeSystem, { probe: async () => true, sleep: async () => {} }), models, token: TOKEN, publicDir: "public" });
+    await real.listen({ port: 0, host: "127.0.0.1" });
+    server = real.server;
+    url = new URL(`http://127.0.0.1:${(real.server.address() as AddressInfo).port}/mcp`);
+    app = real;
+  });
+  afterEach(async () => { await app.close(); });
+
+  const connect = async () => {
+    const c = new Client({ name: "t", version: "1" });
+    await c.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: auth } }));
+    return c;
+  };
+  const text = (r: unknown) => (r as { content: { text: string }[] }).content[0]!.text;
+
+  it("exposes the model tools", async () => {
+    const c = await connect();
+    const names = (await c.listTools()).tools.map((t) => t.name);
+    for (const n of ["list_models", "download_model", "get_downloads", "cancel_download", "delete_model", "get_presets", "save_preset", "create_preset", "remove_preset"]) expect(names).toContain(n);
+    await c.close();
+    void server;
+  });
+
+  it("lists models without host paths or tokens", async () => {
+    const c = await connect();
+    const j = JSON.parse(text(await c.callTool({ name: "list_models", arguments: {} })));
+    expect(j.stores[0].files[0]).toMatchObject({ path: "qwen/q8.gguf", used_by_presets: ["qwen"] });
+    expect(JSON.stringify(j)).not.toContain(dir);
+    await c.close();
+  });
+
+  it("downloads, and refuses stores outside the config and protected deletes", async () => {
+    const c = await connect();
+    const started = JSON.parse(text(await c.callTool({ name: "download_model", arguments: { store: "comfy", folder: "vae", repo: "o/r", file: "m.safetensors" } })));
+    expect((await untilDone(started.id)).status).toBe("done");
+    expect((await c.callTool({ name: "download_model", arguments: { store: "etc", repo: "o/r", file: "m.gguf" } })).isError).toBe(true);
+    const del = await c.callTool({ name: "delete_model", arguments: { store: "llama", path: "qwen/q8.gguf" } });
+    expect(del.isError).toBe(true);
+    expect(text(del)).toContain("used by preset");
+    const ok = await c.callTool({ name: "delete_model", arguments: { store: "comfy", path: "vae/m.safetensors" } });
+    expect(JSON.parse(text(ok))).toEqual({ deleted: ["vae/m.safetensors"] });
+    await c.close();
+  });
+
+  it("edits presets through MCP", async () => {
+    const c = await connect();
+    await c.callTool({ name: "create_preset", arguments: { name: "viaMcp", entries: { model: "/models/qwen/q8.gguf" } } });
+    expect(readFileSync(ini, "utf8")).toContain("[viaMcp]");
+    expect((await c.callTool({ name: "save_preset", arguments: { name: "ghost", entries: { model: "/models/qwen/q8.gguf" } } })).isError).toBe(true);
+    await c.callTool({ name: "remove_preset", arguments: { name: "viaMcp" } });
+    expect(readFileSync(ini, "utf8")).toBe(INI);
+    await c.close();
+  });
+});

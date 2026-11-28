@@ -1,3 +1,6 @@
+import { el, meter } from "/ui.js";
+import { createModels } from "/models.js";
+
 const TOKEN_KEY = "ai-switch-token";
 const $ = (id) => document.getElementById(id);
 const root = document.documentElement;
@@ -8,17 +11,6 @@ let working = false; // a switch/action request is in flight
 let lastStatus = null;
 const openLogs = new Set(); // container names whose log panel is open
 const logText = new Map(); // container name -> last fetched log text
-
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (k === "class") node.className = v;
-    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
-    else if (v !== undefined && v !== null && v !== false) node.setAttribute(k, v === true ? "" : String(v));
-  }
-  for (const c of children) node.append(c);
-  return node;
-}
 
 // ---- theme (the no-flash bootstrap is in theme.js) ----
 const THEMES = ["dark", "light", "auto"];
@@ -41,19 +33,25 @@ matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
 applyTheme(root.dataset.theme || "dark");
 
 // ---- api ----
-async function api(path, method = "GET") {
-  const res = await fetch(path, { method, headers: { authorization: `Bearer ${token}` } });
+async function api(path, method = "GET", body) {
+  const headers = { authorization: `Bearer ${token}` };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const res = await fetch(path, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
   if (res.status === 401 || res.status === 429) {
     showLogin(res.status === 429 ? "too many attempts, wait a minute." : "token rejected.");
     throw new Error("auth");
   }
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-  return body;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
 }
 
 function showLogin(error = "") {
   clearInterval(pollTimer);
+  models.reset();
+  modelsAvailable = false;
+  $("tabs").hidden = true;
+  $("models").hidden = true;
   $("login").hidden = false;
   $("dash").hidden = true;
   $("logout").hidden = true;
@@ -62,7 +60,7 @@ function showLogin(error = "") {
 
 function showDash() {
   $("login").hidden = true;
-  $("dash").hidden = false;
+  $("dash").hidden = tab === "models";
   $("logout").hidden = false;
 }
 
@@ -74,19 +72,33 @@ function say(msg, kind = "warn") {
 }
 
 // ---- rendering ----
-const GIB = 1024 ** 3;
-const fmt = (b) => `${(b / GIB).toFixed(1)} GiB`;
+const models = createModels({ api });
+let modelsAvailable = false;
+let tab = "services";
 
-function meter(label, used, total) {
-  if (total === null || used === null) return null;
-  const pct = total ? Math.min(100, (used / total) * 100) : 0;
-  const cls = pct >= 90 ? "bar full" : pct >= 70 ? "bar high" : "bar";
-  const fill = el("span");
-  fill.style.width = `${pct.toFixed(1)}%`;
-  return el("div", { class: "meter" },
-    el("div", { class: "meter-label" }, el("span", {}, label), el("span", {}, `${fmt(used)} / ${fmt(total)}`)),
-    el("div", { class: cls, role: "img", "aria-label": `${label}: ${pct.toFixed(0)} percent used` }, fill));
+function setTab(next) {
+  tab = next === "models" && modelsAvailable ? "models" : "services";
+  const onModels = tab === "models";
+  $("dash").hidden = onModels;
+  $("models").hidden = !onModels;
+  for (const [id, name] of [["tab-services", "services"], ["tab-models", "models"]]) {
+    const btn = $(id);
+    btn.setAttribute("aria-selected", String(tab === name));
+    btn.tabIndex = tab === name ? 0 : -1;
+  }
+  if (location.hash !== (onModels ? "#models" : "") && (onModels || location.hash === "#models")) history.replaceState(null, "", onModels ? "#models" : location.pathname);
+  if (onModels) models.show().catch((e) => { if (e.message !== "auth") say(e.message, "error"); });
+  else models.hide();
 }
+$("tab-services").addEventListener("click", () => setTab("services"));
+$("tab-models").addEventListener("click", () => setTab("models"));
+$("tabs").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+  const order = modelsAvailable ? ["services", "models"] : ["services"];
+  const next = order[(order.indexOf(tab) + (e.key === "ArrowRight" ? 1 : order.length - 1)) % order.length];
+  setTab(next);
+  $(next === "models" ? "tab-models" : "tab-services").focus();
+});
 
 function badgeFor(c) {
   const dot = el("i", { class: "dot" });
@@ -177,11 +189,23 @@ function render(s) {
   ].filter(Boolean));
 }
 
+async function probeModels() {
+  modelsAvailable = await models.available();
+  $("tabs").hidden = !modelsAvailable;
+  $("tab-models").hidden = !modelsAvailable;
+  if (modelsAvailable && location.hash === "#models") setTab("models");
+}
+
+let probed = false;
 async function refresh() {
   try {
     lastStatus = await api("/api/status");
     showDash();
     render(lastStatus);
+    if (!probed) {
+      probed = true;
+      await probeModels();
+    }
   } catch (e) {
     if (e.message !== "auth") {
       say(`cannot reach the server: ${e.message}`, "error");
@@ -209,6 +233,8 @@ $("logout").addEventListener("click", () => {
   lastStatus = null;
   openLogs.clear();
   logText.clear();
+  probed = false;
+  tab = "services";
   say("");
   showLogin();
 });
