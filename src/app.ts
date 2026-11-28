@@ -218,9 +218,10 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     const invites = new InviteStore(acc.db, acc.now);
     const origin = acc.origin?.replace(/\/+$/, "");
     const expectedOrigins = (r: { protocol: string; host: string | undefined }) => (origin ? [origin] : r.host ? [`${r.protocol}://${r.host}`] : []);
+    const tokenStore = new TokenStore(acc.db, acc.now);
     const passkeyStore = acc.passkeys ? new PasskeyStore(acc.db, acc.now) : undefined;
     const service = new AccountService({
-      db: acc.db, users, sessions, invites, masterKey: acc.masterKey, origin, issuer: acc.issuer, now: acc.now, scrypt: acc.scrypt, passkeys: passkeyStore,
+      db: acc.db, users, sessions, tokens: tokenStore, invites, masterKey: acc.masterKey, origin, issuer: acc.issuer, now: acc.now, scrypt: acc.scrypt, passkeys: passkeyStore,
       audit: { record, throttled: recordThrottled },
       onFirstAdmin: () => {
         if (mode !== "auto") return;
@@ -235,8 +236,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
             service: new PasskeyService({ config: acc.passkeys, db: acc.db, users, sessions, passkeys: passkeyStore, challenges: new ChallengeStore(acc.db, acc.now), accounts: service, audit: { record, throttled: recordThrottled }, now: acc.now }),
           }
         : undefined;
-    const tokenStore = new TokenStore(acc.db, acc.now);
-    const tokens = { store: tokenStore, service: new TokenService(tokenStore, users, { record, throttled: recordThrottled }, acc.now) };
+    const tokens = { store: tokenStore, service: new TokenService(tokenStore, users, { record, throttled: recordThrottled }) };
     const name = cookieName(secure);
     providers.push(new SessionProvider(sessions, name, (r) => expectedOrigins(r)), new TokenProvider(tokenStore));
     accountRoutes = {

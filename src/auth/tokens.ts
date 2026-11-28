@@ -19,8 +19,6 @@ export interface TokenInfo {
   userId: number;
   owner: string;
   name: string;
-  /** The first characters, so a person can recognise a token in a list. The rest is never shown again */
-  hint: string;
   scopes: string[];
   createdAt: number;
   expiresAt: number;
@@ -46,7 +44,7 @@ interface Row {
 }
 
 const toInfo = (r: Row): TokenInfo => ({
-  id: r.id, userId: r.user_id, owner: r.username, name: r.name, hint: `${TOKEN_PREFIX}${r.id}_…`, scopes: JSON.parse(r.scopes) as string[],
+  id: r.id, userId: r.user_id, owner: r.username, name: r.name, scopes: JSON.parse(r.scopes) as string[],
   createdAt: r.created_at, expiresAt: r.expires_at, lastUsedAt: r.last_used_at, lastUsedIp: r.last_used_ip, revokedAt: r.revoked_at,
 });
 
@@ -67,6 +65,8 @@ export class TokenStore {
   create(userId: number, name: string, scopes: string[], days: number): { token: string; info: TokenInfo } {
     const secret = randomToken(32);
     const t = this.now();
+    // dead rows (revoked or expired over 30 days ago) would otherwise pile up for ever
+    this.db.run("DELETE FROM api_tokens WHERE MIN(COALESCE(revoked_at, expires_at), expires_at) < ?", t - 30 * 24 * 3600_000);
     const { lastInsertRowid } = this.db.run(
       "INSERT INTO api_tokens (user_id, name, secret_hash, scopes, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
       userId, name, sha256Hex(secret), JSON.stringify(scopes), t, t + days * 24 * 3600_000,
@@ -90,6 +90,10 @@ export class TokenStore {
 
   countActive(userId: number): number {
     return this.listForUser(userId).length;
+  }
+
+  revokeForUser(userId: number): number {
+    return this.db.run("UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", this.now(), userId).changes;
   }
 
   revoke(id: number): boolean {
@@ -145,7 +149,6 @@ export class TokenService {
     private readonly tokens: TokenStore,
     private readonly users: UserStore,
     private readonly audit: AuditSink,
-    private readonly now: () => number = Date.now,
   ) {}
 
   create(session: SessionInfo, input: CreateTokenInput, meta: RequestMeta): { token: string; info: TokenInfo } {
@@ -179,6 +182,5 @@ export class TokenService {
     this.audit.record({
       actor: { kind: actor.kind, id: actor.userId === null ? null : String(actor.userId), name: actor.name }, ...meta, action: "token.revoked", target: `${info.owner}:${info.name}`, outcome: "allowed", detail: { tokenId: id },
     });
-    void this.now;
   }
 }

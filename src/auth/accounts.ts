@@ -8,6 +8,7 @@ import type { NewPasskey, PasskeyStore } from "./passkeys.js";
 import type { Role } from "./permissions.js";
 import { actorOf, type Principal } from "./principal.js";
 import type { SessionInfo, SessionStore } from "./sessions.js";
+import type { TokenStore } from "./tokens.js";
 import { generateTotpSecret, otpauthUrl, verifyTotp } from "./totp.js";
 import { USERNAME_RE, validateUsername, type User, type UserRow, type UserStore } from "./users.js";
 
@@ -27,6 +28,7 @@ export interface AccountsOptions {
   db: AuthDb;
   users: UserStore;
   sessions: SessionStore;
+  tokens?: TokenStore;
   invites: InviteStore;
   audit: AuditSink;
   masterKey: Buffer;
@@ -429,7 +431,10 @@ export class AccountService {
     if (change.disabled !== undefined && change.disabled !== (row.disabled === 1)) {
       if (change.disabled) this.assertNotLastAdmin(this.target(id), "disable");
       this.o.users.setDisabled(id, change.disabled);
-      if (change.disabled) this.o.sessions.revokeForUser(id);
+      if (change.disabled) {
+        this.o.sessions.revokeForUser(id);
+        this.o.tokens?.revokeForUser(id); // enabling the person again must not bring old tokens back
+      }
       this.o.audit.record({ actor: actorOf(actor), ...meta, action: change.disabled ? "user.disabled" : "user.enabled", target: row.username, outcome: "allowed" });
     }
     return this.o.users.get(id)!;
@@ -466,6 +471,7 @@ export class AccountService {
     if (actor.kind !== "cli") this.assertNotLastAdmin(row, "reset"); // the CLI is the break-glass for exactly that case
     this.o.users.clearCredentials(id);
     this.o.sessions.revokeForUser(id);
+    this.o.tokens?.revokeForUser(id);
     const { token } = this.o.invites.create({ purpose: "reset", username: null, role: row.role, userId: id, createdBy: actor.name });
     this.o.audit.record({ actor: actorOf(actor), ...meta, action: "user.reset", target: row.username, outcome: "allowed" });
     return { token, link: this.link(token) };

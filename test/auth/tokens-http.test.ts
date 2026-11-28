@@ -183,6 +183,26 @@ describe("API tokens", () => {
 
   it("a token cannot create tokens", async () => {
     const { token } = (await create(root, { name: "t", scopes: ["ai-switch:read"] })).json();
-    expect((await bearer(token, { method: "POST", url: "/api/account/tokens", payload: { name: "b", scopes: ["ai-switch:read"] } })).statusCode).toBeGreaterThanOrEqual(401);
+    expect((await bearer(token, { method: "POST", url: "/api/account/tokens", payload: { name: "b", scopes: ["ai-switch:read"] } })).statusCode).toBe(403);
+  });
+
+  it("disabling or resetting the owner ends their tokens for good", async () => {
+    const id = (u: string) => db.get<{ id: number }>("SELECT id FROM users WHERE username = ?", u)!.id;
+    const a = (await create(anna, { name: "a", scopes: ["ai-switch:read"] })).json().token;
+    const as = (method: string, url: string, payload?: unknown) => req({ method, url, cookie: root.cookie, payload });
+    await as("PUT", `/api/users/${id("anna")}`, { disabled: true });
+    await as("PUT", `/api/users/${id("anna")}`, { disabled: false });
+    expect((await bearer(a)).statusCode).toBe(401);
+    const b = (await create(anna, { name: "b", scopes: ["ai-switch:read"] })).json().token;
+    await as("POST", `/api/users/${id("anna")}/reset`);
+    expect((await bearer(b)).statusCode).toBe(401);
+  });
+
+  it("drops long-dead tokens when a new one is made", async () => {
+    const { info } = (await create(root, { name: "old", scopes: ["ai-switch:read"], days: 1 })).json();
+    advance(40 * 24 * 3600_000);
+    root.cookie = cookieFrom(await login(root));
+    await create(root, { name: "new", scopes: ["ai-switch:read"] });
+    expect(db.get("SELECT id FROM api_tokens WHERE id = ?", info.id)).toBeUndefined();
   });
 });

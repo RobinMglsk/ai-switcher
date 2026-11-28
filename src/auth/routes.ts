@@ -202,8 +202,8 @@ export function registerAccountRoutes(app: FastifyInstance, d: AccountRoutesDeps
 
   // ---- API tokens ---------------------------------------------------------------------------------------------------------
 
-  const tokenView = (t: { id: number; name: string; hint: string; scopes: string[]; createdAt: number; expiresAt: number; lastUsedAt: number | null; lastUsedIp: string | null }) => ({
-    id: t.id, name: t.name, hint: t.hint, scopes: t.scopes, createdAt: t.createdAt, expiresAt: t.expiresAt, lastUsedAt: t.lastUsedAt, lastUsedIp: t.lastUsedIp,
+  const tokenView = (t: { id: number; name: string; scopes: string[]; createdAt: number; expiresAt: number; lastUsedAt: number | null; lastUsedIp: string | null }) => ({
+    id: t.id, name: t.name, scopes: t.scopes, createdAt: t.createdAt, expiresAt: t.expiresAt, lastUsedAt: t.lastUsedAt, lastUsedIp: t.lastUsedIp,
   });
 
   app.get("/api/account/tokens", { config: SESSION_ROUTE }, async (req) => ({ tokens: d.tokens.store.listForUser(principalOf(req).userId!).map(tokenView) }));
