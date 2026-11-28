@@ -12,6 +12,7 @@ import { ChallengeStore, PasskeyService, PasskeyStore, type PasskeyConfig } from
 import { registerAccountRoutes, type AccountRoutesDeps } from "./auth/routes.js";
 import { SessionProvider } from "./auth/session-provider.js";
 import { DEFAULT_SESSION_POLICY, SessionStore, type SessionPolicy } from "./auth/sessions.js";
+import { TokenProvider, TokenService, TokenStore } from "./auth/tokens.js";
 import { DEFAULT_LOCKOUT, UserStore, type LockoutPolicy } from "./auth/users.js";
 import { FailureLimiter, MIN_TOKEN_LENGTH } from "./auth/legacy.js";
 import type { Permission } from "./auth/permissions.js";
@@ -234,10 +235,12 @@ export function buildApp(opts: AppOptions): FastifyInstance {
             service: new PasskeyService({ config: acc.passkeys, db: acc.db, users, sessions, passkeys: passkeyStore, challenges: new ChallengeStore(acc.db, acc.now), accounts: service, audit: { record, throttled: recordThrottled }, now: acc.now }),
           }
         : undefined;
+    const tokenStore = new TokenStore(acc.db, acc.now);
+    const tokens = { store: tokenStore, service: new TokenService(tokenStore, users, { record, throttled: recordThrottled }, acc.now) };
     const name = cookieName(secure);
-    providers.push(new SessionProvider(sessions, name, (r) => expectedOrigins(r)));
+    providers.push(new SessionProvider(sessions, name, (r) => expectedOrigins(r)), new TokenProvider(tokenStore));
     accountRoutes = {
-      service, users, sessions, invites, cookie: { name, secure }, limiter, expectedOrigins, meta: (req) => ({ ip: req.ip, userAgent: req.headers["user-agent"] ?? null, requestId: String(req.id) }), record, legacyEnabled, passkeys,
+      service, users, sessions, invites, cookie: { name, secure }, limiter, expectedOrigins, meta: (req) => ({ ip: req.ip, userAgent: req.headers["user-agent"] ?? null, requestId: String(req.id) }), record, legacyEnabled, passkeys, tokens,
     };
   }
   const auth = new AuthService({ providers: [...providers, ...(opts.providers ?? []), new LegacyTokenProvider(token, legacyEnabled)], limiter });

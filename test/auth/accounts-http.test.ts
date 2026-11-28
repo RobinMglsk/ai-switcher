@@ -522,7 +522,7 @@ describe("what the audit log learns", () => {
 describe("the contract of the new routes", () => {
   it("declares exactly the expected access for every /auth and account route", () => {
     const actual = Object.fromEntries(
-      app.routeTable.filter((r) => (r.url.startsWith("/auth/") || /^\/api\/(account|users)/.test(r.url)) && r.method !== "HEAD").map((r) => [`${r.method} ${r.url}`, r.permission ?? (r.public ? "public" : r.optionalAuth ? "optional" : "?")]),
+      app.routeTable.filter((r) => (r.url.startsWith("/auth/") || /^\/api\/(account|users|tokens)/.test(r.url)) && r.method !== "HEAD").map((r) => [`${r.method} ${r.url}`, r.permission ?? (r.public ? "public" : r.optionalAuth ? "optional" : "?")]),
     );
     expect(actual).toEqual({
       "GET /auth/session": "optional",
@@ -540,6 +540,11 @@ describe("the contract of the new routes", () => {
       "POST /api/account/password-login/start": "account.self",
       "POST /api/account/password-login/finish": "account.self",
       "DELETE /api/account/password-login": "account.self",
+      "GET /api/account/tokens": "account.self",
+      "POST /api/account/tokens": "account.self",
+      "DELETE /api/account/tokens/:id": "account.self",
+      "GET /api/tokens": "tokens.manage.all",
+      "DELETE /api/tokens/:id": "tokens.manage.all",
       "GET /api/users": "users.read",
       "POST /api/users/invite": "users.manage",
       "DELETE /api/users/invites/:id": "users.manage",

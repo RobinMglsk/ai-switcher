@@ -132,6 +132,23 @@ export const MIGRATIONS: Migration[] = [
       expires_at INTEGER NOT NULL
     ) STRICT;`,
   },
+  {
+    version: 5,
+    name: "api_tokens",
+    sql: `CREATE TABLE api_tokens (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      secret_hash TEXT NOT NULL,
+      scopes TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      last_used_at INTEGER,
+      last_used_ip TEXT,
+      revoked_at INTEGER
+    ) STRICT;
+    CREATE INDEX api_tokens_user ON api_tokens (user_id);`,
+  },
 ];
 
 export type Row = Record<string, unknown>;

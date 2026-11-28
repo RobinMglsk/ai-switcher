@@ -7,6 +7,7 @@ import { clearCookie, serializeCookie } from "./cookies.js";
 import type { FailureLimiter } from "./legacy.js";
 import type { InviteStore } from "./invites.js";
 import type { PasskeyService, PasskeyStore } from "./passkeys.js";
+import { MAX_TOKEN_DAYS, type TokenService, type TokenStore } from "./tokens.js";
 import { ROLES } from "./permissions.js";
 import type { Principal } from "./principal.js";
 import type { AuthRequest } from "./service.js";
@@ -28,6 +29,7 @@ export interface AccountRoutesDeps {
   legacyEnabled: () => boolean;
   /** Present when passkeys are enabled */
   passkeys?: { service: PasskeyService; store: PasskeyStore };
+  tokens: { service: TokenService; store: TokenStore };
 }
 
 const password = z.string().min(1).max(256);
@@ -40,6 +42,7 @@ const stepUpBody = z.object({ password, otp: code }).strict();
 const changePasswordBody = z.object({ current: password, otp: code, next: password }).strict();
 const webauthnBody = z.object({ challengeId: z.string().min(1).max(64), response: z.record(z.string(), z.unknown()), name: z.string().max(40).optional() }).strict();
 const inviteOptionsBody = z.object({ username: z.string().max(64).optional() }).strict();
+const createTokenBody = z.object({ name: z.string().min(1).max(40), scopes: z.array(z.string().max(40)).min(1).max(5), days: z.number().int().min(1).max(MAX_TOKEN_DAYS).optional() }).strict();
 const inviteBody = z.object({ username: z.string().max(64), role: z.enum(ROLES) }).strict();
 const updateBody = z.object({ role: z.enum(ROLES).optional(), disabled: z.boolean().optional() }).strict().refine((b) => b.role !== undefined || b.disabled !== undefined, "nothing to change");
 
@@ -195,6 +198,35 @@ export function registerAccountRoutes(app: FastifyInstance, d: AccountRoutesDeps
     const ended = d.sessions.revokeForUser(p.userId!, p.sessionId);
     d.record({ actor: { kind: "session", id: String(p.userId), name: p.name }, ...d.meta(req), action: "account.sessions_revoked", outcome: "allowed", detail: { ended } });
     return { ended };
+  });
+
+  // ---- API tokens ---------------------------------------------------------------------------------------------------------
+
+  const tokenView = (t: { id: number; name: string; hint: string; scopes: string[]; createdAt: number; expiresAt: number; lastUsedAt: number | null; lastUsedIp: string | null }) => ({
+    id: t.id, name: t.name, hint: t.hint, scopes: t.scopes, createdAt: t.createdAt, expiresAt: t.expiresAt, lastUsedAt: t.lastUsedAt, lastUsedIp: t.lastUsedIp,
+  });
+
+  app.get("/api/account/tokens", { config: SESSION_ROUTE }, async (req) => ({ tokens: d.tokens.store.listForUser(principalOf(req).userId!).map(tokenView) }));
+
+  app.post("/api/account/tokens", { config: { ...SESSION_ROUTE, stepUp: true } }, async (req, reply) => {
+    const b = parse(createTokenBody, req.body);
+    const made = d.tokens.service.create(sessionOf(req), b, d.meta(req));
+    // the only time the token is ever shown
+    return reply.code(201).send({ token: made.token, info: tokenView(made.info) });
+  });
+
+  app.delete("/api/account/tokens/:id", { config: SESSION_ROUTE }, async (req) => {
+    const p = principalOf(req);
+    d.tokens.service.revoke({ userId: p.userId, name: p.name, kind: "session", admin: false }, idParam(req), d.meta(req));
+    return { ok: true };
+  });
+
+  app.get("/api/tokens", { config: { permission: "tokens.manage.all" } }, async () => ({ tokens: d.tokens.store.listAll().map((t) => ({ ...tokenView(t), owner: t.owner })) }));
+
+  app.delete("/api/tokens/:id", { config: { permission: "tokens.manage.all" } }, async (req) => {
+    const p = principalOf(req);
+    d.tokens.service.revoke({ userId: p.userId, name: p.name, kind: p.kind, admin: true }, idParam(req), d.meta(req));
+    return { ok: true };
   });
 
   // ---- passkeys (only when configured) ---------------------------------------------------------------------------------
