@@ -260,6 +260,22 @@ function registerModelTools(define: Define, models: ModelService): void {
   );
 
   define(
+    "inspect_model",
+    {
+      description:
+        "Read the header of a .gguf model file (architecture, parameters, quantisation, trained context length) and estimate whether it fits in the GPU memory: verdict fits / fits-when-free (stop other GPU services first) / too-big. Pass a preset name to use that preset's model, context size and cache types, or store + path for any file.",
+      inputSchema: { preset: z.string().optional(), store: z.string().optional(), path: z.string().optional(), ctx: z.number().int().positive().optional() },
+      annotations: { readOnlyHint: true },
+    },
+    "models.read",
+    async (a) => {
+      if (a.preset) return models.presetFit(a.preset);
+      if (!a.store || !a.path) throw new AppError("give a preset, or store and path", 400);
+      return models.inspect(a.store, a.path, { ctx: a.ctx });
+    },
+  );
+
+  define(
     "get_loaded_model",
     {
       description: "What llama.cpp has in memory right now: the loaded preset(s) or model with context size, and whether llama.cpp is reachable.",

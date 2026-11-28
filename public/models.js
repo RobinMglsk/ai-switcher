@@ -22,6 +22,8 @@ export function createModels({ api }) {
   let visible = false;
   let busy = false;
   let lastActive = new Set();
+  let fits = {};
+  const openInfo = new Set();
 
   // ---- messages ----
   function say(msg, kind = "warn") {
@@ -55,6 +57,10 @@ export function createModels({ api }) {
         presets = await api("/api/models/presets");
         bench = await api("/api/models/bench");
         loaded = await api("/api/models/loaded").catch(() => null);
+        fits = {};
+        await Promise.all(presets.presets.map(async (p) => {
+          fits[p.name] = await api(`/api/models/presets/${encodeURIComponent(p.name)}/fit`).catch(() => null);
+        }));
         watchBench();
       } catch (e) {
         if (e.message === "auth") throw e;
@@ -170,18 +176,78 @@ export function createModels({ api }) {
     $("downloads").replaceChildren(...list.map(downloadCard));
   }
 
+  // ---- GGUF info and memory fit ----
+  const FIT_BADGE = { fits: ["ready", "fits in memory"], "fits-when-free": ["starting", "fits if memory is freed"], "too-big": ["failed", "does not fit"] };
+  const fmtParams = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)} B` : `${(n / 1e6).toFixed(0)} M`);
+
+  function fitBadge(fit) {
+    const [kind, text] = FIT_BADGE[fit.verdict];
+    return el("span", { class: `badge ${kind}`, title: fit.summary }, el("i", { class: "dot" }), text);
+  }
+
+  /** Header facts and the memory estimate of one model file */
+  function infoPanel(data, reload) {
+    const { info, fit } = data;
+    const row = (k, v) => (v === null || v === undefined || v === "" ? null : el("div", { class: "info-row" }, el("dt", {}, k), el("dd", {}, v)));
+    const ctx = el("input", { type: "text", inputmode: "numeric", value: String(fit.ctx ?? ""), "aria-label": "context tokens for the estimate", maxlength: "9", size: "8", autocomplete: "off" });
+    const again = el("button", { type: "button", class: "btn btn-ghost", onclick: () => reload(Number(ctx.value) > 0 ? Number(ctx.value) : null) }, "Recalculate");
+    return el("div", { class: "info-panel", "aria-label": `info ${data.path}` },
+      el("div", { class: "bench-line" }, fitBadge(fit), el("span", {}, fit.summary)),
+      el("dl", { class: "info-grid" },
+        row("architecture", info.architecture),
+        row("name", info.name),
+        row("parameters", info.parameters ? fmtParams(info.parameters) : null),
+        row("quantisation", info.quant),
+        row("trained context", info.contextLength ? `${info.contextLength.toLocaleString()} tokens` : null),
+        row("layers", info.layers),
+        row("experts", info.experts ? `${info.experts} (${info.expertsUsed ?? "?"} used per token)` : null),
+        row("weights", fmtBytes(fit.weightBytes)),
+        row(`KV cache${fit.ctx ? ` at ${fit.ctx.toLocaleString()} tokens` : ""}`, fit.ctx ? fmtBytes(fit.kvCacheBytes) : null),
+        row("overhead", fmtBytes(fit.overheadBytes)),
+        row("needed", fmtBytes(fit.neededBytes)),
+        row("GPU memory free now", fit.freeBytes === null ? null : fmtBytes(fit.freeBytes)),
+        row("GPU memory in total", fit.capacityBytes === null ? null : fmtBytes(fit.capacityBytes)),
+        row("split model", info.parts ? `${info.parts.found} of ${info.parts.expected} parts on disk` : null)),
+      info.auxiliary ? el("p", { class: "desc" }, "This looks like a projector or helper file, not a language model: the estimate covers its weights only.") : null,
+      el("div", { class: "kv add" }, el("label", { class: "label" }, "context for the estimate"), ctx, again),
+      el("p", { class: "desc" }, "An estimate: the KV cache assumes f16, real use also depends on batch size and the llama.cpp version."));
+  }
+
   // ---- installed ----
+  const infoId = (store, path) => `info-${store}-${path.replace(/[^A-Za-z0-9]/g, "_")}`;
+
+  async function loadInfo(store, path, ctx) {
+    const cell = $(infoId(store, path));
+    if (!cell) return;
+    try {
+      const data = await api(`/api/models/info?store=${encodeURIComponent(store)}&path=${encodeURIComponent(path)}${ctx ? `&ctx=${ctx}` : ""}`);
+      cell.replaceChildren(infoPanel(data, (c) => loadInfo(store, path, c)));
+    } catch (e) {
+      if (e.message !== "auth") cell.replaceChildren(el("p", { class: "error", role: "alert" }, e.message));
+    }
+  }
+
+  function toggleInfo(store, path) {
+    const key = `${store}:${path}`;
+    if (openInfo.has(key)) openInfo.delete(key);
+    else openInfo.add(key);
+    renderInstalled();
+    if (openInfo.has(key)) loadInfo(store, path);
+  }
+
   function renderInstalled() {
     const total = overview.stores.reduce((n, s) => n + s.files.length, 0);
     $("installed-note").textContent = `${total} files`;
     $("installed").replaceChildren(...overview.stores.map((s) => {
       const bytes = s.files.reduce((n, f) => n + f.sizeBytes, 0);
-      const rows = s.files.map((f) =>
+      const rows = s.files.flatMap((f) => [
         el("tr", {},
           el("td", { class: "path" }, f.path, f.partial ? el("span", { class: "tag warn" }, "partial") : null, f.link ? el("span", { class: "tag" }, "cache link") : null,
             f.usedBy.length ? el("span", { class: "tag ok" }, `used by ${f.usedBy.join(", ")}`) : null),
           el("td", { class: "num" }, fmtBytes(f.sizeBytes)),
-          el("td", { class: "act" }, confirmButton({
+          el("td", { class: "act" },
+            /\.gguf$/i.test(f.name) && !f.partial ? el("button", { type: "button", class: "btn btn-ghost", "aria-expanded": String(openInfo.has(`${s.id}:${f.path}`)), onclick: () => toggleInfo(s.id, f.path) }, "Info") : null,
+            confirmButton({
             label: "Delete",
             confirmLabel: f.usedBy.length ? "Delete anyway" : "Confirm",
             onConfirm: () => act(`deleting ${f.name}...`, async () => {
@@ -189,7 +255,9 @@ export function createModels({ api }) {
               await refreshAll();
               return `deleted ${f.path}`;
             }),
-          }))));
+          }))),
+        openInfo.has(`${s.id}:${f.path}`) ? el("tr", { class: "info-row-wrap" }, el("td", { colspan: "3", id: infoId(s.id, f.path) }, el("span", { class: "host", role: "status" }, "reading the header..."))) : null,
+      ].filter(Boolean));
       return el("div", { class: "store" },
         el("h3", { class: "store-title" }, s.label, el("span", { class: "comment-inline" }, `${s.files.length} files, ${fmtGiB(bytes)}`)),
         s.files.length
@@ -299,6 +367,13 @@ export function createModels({ api }) {
     return out;
   };
 
+  function fitBlock(name) {
+    const f = fits[name];
+    if (!f) return null;
+    if (f.error || !f.fit) return f.error ? el("div", { class: "bench-line", "aria-label": `memory fit ${name}` }, el("span", { class: "label" }, "memory"), el("span", { class: "host" }, `unknown: ${f.error}`)) : null;
+    return el("div", { class: "bench-line", "aria-label": `memory fit ${name}` }, el("span", { class: "label" }, "memory"), fitBadge(f.fit), el("span", {}, `${f.info.architecture ?? "?"} ${f.info.parameters ? fmtParams(f.info.parameters) : ""} ${f.info.quant ?? ""}`.replace(/\s+/g, " ").trim(), ` · ${f.fit.summary}`));
+  }
+
   function presetCard({ name, entries, problems }, { isDefaults = false } = {}) {
     const writable = presets.writable;
     const rows = el("div", { class: "kvs" });
@@ -334,11 +409,14 @@ export function createModels({ api }) {
       el("div", { class: "card-head" }, el("h3", { class: isDefaults ? "card-title" : "card-title ident" }, isDefaults ? "defaults" : name, isDefaults ? el("span", { class: "host" }, "applies to every preset") : null, !isDefaults && isLoaded(name) ? el("span", { class: "badge ready" }, el("i", { class: "dot" }), "loaded") : null),
         problems.length ? el("span", { class: "badge failed" }, el("i", { class: "dot" }), `${problems.length} problem${problems.length > 1 ? "s" : ""}`) : el("span", { class: "badge ready" }, el("i", { class: "dot" }), "ok")),
       problems.length ? el("ul", { class: "problems" }, ...problems.map((p) => el("li", {}, p))) : null,
+      isDefaults ? null : fitBlock(name),
       isDefaults ? null : benchBlock(name, entries),
       rows,
       el("div", { class: "kv add" }, addKey, addVal, addBtn),
       el("div", { class: "actions" },
-        isDefaults ? null : el("button", { type: "button", class: "btn btn-primary", disabled: problems.length > 0, title: problems.length ? "fix the problems first" : "", onclick: load }, isLoaded(name) ? "Reload" : "Load"),
+        isDefaults ? null : fits[name]?.fit?.verdict === "too-big" && !problems.length
+          ? confirmButton({ label: "Load", confirmLabel: "Load anyway: may run out of memory", className: "btn btn-danger", onConfirm: load })
+          : el("button", { type: "button", class: "btn btn-primary", disabled: problems.length > 0, title: problems.length ? "fix the problems first" : "", onclick: load }, isLoaded(name) ? "Reload" : "Load"),
         el("button", { type: "button", class: "btn", disabled: !writable, onclick: () => save(false) }, "Save"),
         overview.presets.running ? el("button", { type: "button", class: "btn", disabled: !writable, onclick: () => save(true) }, `Save and restart ${presets.service}`) : null,
         isDefaults ? null : confirmButton({ label: "Delete preset", disabled: !writable, onConfirm: () => act(`removing ${name}...`, async () => {
@@ -425,6 +503,8 @@ export function createModels({ api }) {
       presets = null;
       bench = { results: {}, job: null };
       loaded = null;
+      fits = {};
+      openInfo.clear();
       for (const id of ["storage", "downloads", "installed", "presets", "dl-form", "model-paths"]) $(id)?.replaceChildren();
       say("");
     },

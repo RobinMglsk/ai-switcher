@@ -11,6 +11,7 @@ import { buildApp } from "../../src/app.js";
 import type { ModelsConfig } from "../../src/config.js";
 import { ModelService } from "../../src/models/service.js";
 import { ServiceManager } from "../../src/service.js";
+import { ggufBytes, llamaGguf } from "../helpers/gguf.js";
 import { FakeDocker, fakeSystem, testConfig } from "../helpers.js";
 
 const TOKEN = "test-token-1234567890";
@@ -182,6 +183,71 @@ describe("presets", () => {
     expect((await api("POST", "/api/models/presets", { name: "qwen", entries: { model: "/models/a.gguf" } })).statusCode).toBe(409);
     expect((await api("PUT", "/api/models/presets/ghost", { entries: { model: "/models/a.gguf" } })).statusCode).toBe(404);
     expect(readFileSync(ini, "utf8")).toBe(INI);
+  });
+});
+
+describe("GGUF info and fit", () => {
+  const huge = () => ggufBytes([["general.architecture", "str", "llama"], ["llama.block_count", "u32", 4], ["llama.context_length", "u32", 4096]], [{ dims: [100_000, 1_000_000], type: 30 }]);
+
+  beforeEach(() => {
+    writeFileSync(join(dir, "llama/qwen/q8.gguf"), llamaGguf());
+    writeFileSync(join(dir, "llama/qwen/bf16.gguf"), huge());
+    writeFileSync(join(dir, "llama/qwen/notes.txt"), "x");
+    writeFileSync(
+      ini,
+      `${INI}\n[big]\nmodel = /models/qwen/bf16.gguf\n\n[small]\nmodel = /models/qwen/q8.gguf\nc = 2048\ncache-type-k = q8_0\n\n[gone]\nmodel = /models/qwen/nope.gguf\n\n[text]\nmodel = /models/qwen/notes.txt\n`,
+    );
+  });
+
+  it("reads the header and says it fits", async () => {
+    const r = await api("GET", "/api/models/info?store=llama&path=qwen/q8.gguf");
+    expect(r.statusCode).toBe(200);
+    const j = r.json();
+    expect(j.info).toMatchObject({ architecture: "llama", quant: "Q4_K_M", contextLength: 8192 });
+    expect(j.fit).toMatchObject({ verdict: "fits", ctx: 8192 });
+    expect((await api("GET", "/api/models/info?store=llama&path=qwen/q8.gguf&ctx=1024")).json().fit.ctx).toBe(1024);
+  });
+
+  it("flags a model that is far bigger than the memory", async () => {
+    const j = (await api("GET", "/api/models/info?store=llama&path=qwen/bf16.gguf")).json();
+    expect(j.fit.verdict).toBe("too-big");
+    expect(j.info.quant).toBe("BF16");
+  });
+
+  it("refuses bad requests without leaking paths", async () => {
+    expect((await api("GET", "/api/models/info?store=llama&path=qwen/notes.txt")).statusCode).toBe(400);
+    expect((await api("GET", "/api/models/info?store=llama&path=../x.gguf")).statusCode).toBe(400);
+    expect((await api("GET", "/api/models/info?store=llama&path=qwen/nope.gguf")).statusCode).toBe(404);
+    expect((await api("GET", "/api/models/info?store=nope&path=a.gguf")).statusCode).toBe(404);
+    expect((await api("GET", "/api/models/info?store=llama")).statusCode).toBe(400);
+    expect((await app.inject({ url: "/api/models/info?store=llama&path=qwen/q8.gguf" })).statusCode).toBe(401);
+    writeFileSync(join(dir, "llama/qwen/junk.gguf"), "not a gguf file at all, just text........");
+    const r = await api("GET", "/api/models/info?store=llama&path=qwen/junk.gguf");
+    expect(r.statusCode).toBe(422);
+    expect(r.body).not.toContain(dir);
+  });
+
+  it("assesses a preset with its own context and cache types", async () => {
+    const small = (await api("GET", "/api/models/presets/small/fit")).json();
+    expect(small).toMatchObject({ preset: "small", path: "qwen/q8.gguf", fit: { verdict: "fits", ctx: 2048 } });
+    expect((await api("GET", "/api/models/presets/big/fit")).json().fit.verdict).toBe("too-big");
+    expect((await api("GET", "/api/models/presets/gone/fit")).json()).toMatchObject({ preset: "gone", error: expect.stringContaining("does not exist") });
+    expect((await api("GET", "/api/models/presets/text/fit")).json().error).toMatch(/gguf/);
+    expect((await api("GET", "/api/models/presets/none/fit")).statusCode).toBe(404);
+  });
+
+  it("is available to MCP clients", async () => {
+    await app.close();
+    const real = buildApp({ manager: new ServiceManager(testConfig, docker, fakeSystem, { probe: async () => true, sleep: async () => {} }), models, token: TOKEN, publicDir: "public" });
+    await real.listen({ port: 0, host: "127.0.0.1" });
+    app = real;
+    const c = new Client({ name: "t", version: "1" });
+    await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${(real.server.address() as AddressInfo).port}/mcp`), { requestInit: { headers: auth } }));
+    const call = async (args: Record<string, unknown>) => JSON.parse(((await c.callTool({ name: "inspect_model", arguments: args })) as { content: { text: string }[] }).content[0]!.text);
+    expect((await call({ preset: "big" })).fit.verdict).toBe("too-big");
+    expect((await call({ store: "llama", path: "qwen/q8.gguf" })).fit.verdict).toBe("fits");
+    expect(((await c.callTool({ name: "inspect_model", arguments: {} })) as { isError?: boolean }).isError).toBe(true);
+    await c.close();
   });
 });
 

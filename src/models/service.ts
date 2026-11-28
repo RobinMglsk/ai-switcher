@@ -1,8 +1,12 @@
+import { stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ModelsConfig } from "../config.js";
 import { AppError, type ServiceManager } from "../service.js";
 import { BenchService, type BenchJob, type BenchState } from "./bench.js";
 import { readLoaded, requestLoad, type LoadedState } from "./loaded.js";
+import { assessFit, type Fit } from "./fit.js";
+import { inspectGguf, type GgufInfo } from "./gguf.js";
+import { realInside, resolveInside, safeSegments } from "./paths.js";
 import { DownloadManager, type DownloadJob, type DownloadRequest } from "./download.js";
 import { PresetService, type PresetsState } from "./presets.js";
 import { ModelStore, type ModelFile, type Space } from "./store.js";
@@ -22,6 +26,19 @@ export interface Overview {
   presets: { enabled: boolean; writable: boolean; service: string | null; running: boolean };
   /** Whether a Hugging Face token is configured on the server (never the token itself) */
   hasToken: boolean;
+}
+
+export interface ModelInfo {
+  store: string;
+  path: string;
+  info: GgufInfo;
+  fit: Fit;
+}
+
+export interface PresetFit extends Partial<ModelInfo> {
+  preset: string;
+  /** Why there is no verdict (model missing, not a GGUF file, ...) */
+  error?: string;
 }
 
 const READY_MS = 5 * 60_000;
@@ -57,6 +74,7 @@ export class ModelService {
   readonly bench: BenchService | undefined;
   private readonly env: NodeJS.ProcessEnv;
   private loading: string | null = null;
+  private readonly headers = new Map<string, GgufInfo>();
 
   constructor(private readonly opts: ModelServiceOptions) {
     const { config } = opts;
@@ -148,6 +166,53 @@ export class ModelService {
       if (users?.length) throw new AppError(`"${path}" is used by preset ${users.join(", ")}: change the preset first, or delete anyway`, 409);
     }
     return store.delete(path);
+  }
+
+  /** Header of a GGUF file in a store, checked against the memory the GPU has. `ctx` overrides the trained context length. */
+  async inspect(storeId: string, path: string, opts: { ctx?: number | null; cacheTypeK?: string | null; cacheTypeV?: string | null } = {}): Promise<ModelInfo> {
+    const store = this.store(storeId);
+    const name = safeSegments(path).at(-1)!;
+    if (!name.toLowerCase().endsWith(".gguf")) throw new AppError("only .gguf files have a readable header", 400);
+    const abs = resolveInside(store.dir, path);
+    if (!(await realInside(store.dir, abs))) throw new AppError(`"${path}" does not exist`, 404);
+    let st;
+    try {
+      st = await stat(abs);
+    } catch {
+      throw new AppError(`"${path}" does not exist`, 404);
+    }
+    if (!st.isFile()) throw new AppError("not a file", 400);
+    const key = `${storeId}:${path}:${st.size}:${st.mtimeMs}`;
+    let info = this.headers.get(key);
+    if (!info) {
+      info = await inspectGguf(abs);
+      if (this.headers.size > 200) this.headers.clear();
+      this.headers.set(key, info);
+    }
+    const memory = await this.opts.manager.memory();
+    return { store: storeId, path, info, fit: assessFit(info, memory, opts) };
+  }
+
+  /** Same for the model a preset points to, with the preset's context size and cache types. */
+  async presetFit(name: string): Promise<PresetFit> {
+    const presets = this.requirePresets();
+    const settings = await presets.settingsOf(name);
+    const rel = settings.model ? presets.toStorePath(settings.model) : null;
+    if (!rel) return { preset: name, error: "the model is not in the model folder" };
+    const ctx = Number(settings.c ?? settings["ctx-size"]);
+    try {
+      return {
+        preset: name,
+        ...(await this.inspect(presets.cfg.store, rel, {
+          ctx: ctx > 0 ? ctx : null,
+          cacheTypeK: settings["cache-type-k"] ?? settings.ctk,
+          cacheTypeV: settings["cache-type-v"] ?? settings.ctv,
+        })),
+      };
+    } catch (e) {
+      if (e instanceof AppError) return { preset: name, error: e.message };
+      throw e;
+    }
   }
 
   async benchState(): Promise<BenchState> {
