@@ -18,7 +18,7 @@ const results = []; const problems = [];
 const rec = (id, ok, note = "") => { results.push({ id, ok }); console.log(ok ? "PASS" : "FAIL", id, note); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const server = spawn(join(root, "node_modules/.bin/tsx"), ["scripts/demo.ts"], { cwd: root, env: { ...process.env, DEMO_AUTH: "1", PORT: String(PORT), DEMO_STEPUP_MS: "4000", DEMO_READY_MS: "500" } });
+const server = spawn(join(root, "node_modules/.bin/tsx"), ["scripts/demo.ts"], { detached: true, cwd: root, env: { ...process.env, DEMO_AUTH: "1", PORT: String(PORT), DEMO_STEPUP_MS: "4000", DEMO_READY_MS: "500" } });
 let out = ""; server.stdout.on("data", (d) => { out += d; }); server.stderr.on("data", (d) => { out += d; });
 for (let i = 0; i < 100 && !/setup link/.test(out); i++) await sleep(150);
 const setupLink = /setup link: (\S+)/.exec(out)?.[1];
@@ -252,6 +252,25 @@ try {
   await D.page.goto(`${BASE}/invite/${"x".repeat(43)}`);
   await D.page.waitForSelector("text=invalid or has expired");
   rec("E9 a bad invite link says so", true);
+
+  // ---- E10: a server without an auth block still works with the shared token (nothing about accounts shows)
+  const plain = spawn(join(root, "node_modules/.bin/tsx"), ["scripts/demo.ts"], { detached: true, cwd: root, env: { ...process.env, PORT: String(PORT + 1), AI_SWITCH_TOKEN: "demo-token-0123456789", DEMO_READY_MS: "500" } });
+  try {
+    await sleep(3500);
+    const E = await newUser();
+    await E.page.goto(`http://127.0.0.1:${PORT + 1}/`);
+    await E.page.waitForSelector("#login-form");
+    rec("E10 no accounts: only the token form is offered", (await E.page.locator("#login-passkey").count()) === 0 && (await E.page.locator("#token").count()) === 1);
+    await E.page.fill("#token", "wrong-token-0123456789");
+    await E.page.click("#login-form button");
+    await E.page.waitForSelector("text=token rejected");
+    await E.page.fill("#token", "demo-token-0123456789");
+    await E.page.click("#login-form button");
+    await E.page.waitForSelector("#containers .card");
+    rec("E10 no accounts: token sign-in reaches the dashboard, without account tabs", !(await E.page.locator("#tabs button").allTextContents()).some((t) => ["Account", "Users", "Audit"].includes(t)));
+  } finally {
+    process.kill(-plain.pid, "SIGKILL"); // the whole group: tsx starts node as a child
+  }
 } catch (e) {
   console.log("SCRIPT ERROR", e.message.split("\n")[0]);
   results.push({ id: "SCRIPT", ok: false });
@@ -261,5 +280,5 @@ try {
   console.log(JSON.stringify({ pass: results.length - failed.length, fail: failed }));
   process.exitCode = failed.length || problems.length ? 1 : 0;
   await browser.close();
-  server.kill();
+  process.kill(-server.pid, "SIGKILL");
 }

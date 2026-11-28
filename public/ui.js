@@ -73,7 +73,7 @@ export function fmtAgo(ms) {
 
 /** A labelled input row. Returns { row, input }. */
 export function field(label, props = {}) {
-  const id = `f-${Math.random().toString(36).slice(2, 9)}`;
+  const id = props.id ?? `f-${Math.random().toString(36).slice(2, 9)}`;
   const input = props.tag === "select" ? el("select", { id, ...props.attrs }) : el("input", { id, ...props });
   return { row: el("div", { class: "field" }, el("label", { class: "label", for: id }, label), input), input };
 }

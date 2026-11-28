@@ -77,6 +77,17 @@ async function confirmIdentity() {
 const ctx = { api, toast, session: () => session, signedIn: () => boot() };
 const auth = createAuth({ ctx });
 
+/** The sign-in state. A server without an `auth` block has no accounts: it only knows the shared token. */
+async function loadSession() {
+  try {
+    const r = await fetch("/auth/session");
+    if (r.status === 404 || r.status === 401) return { authenticated: false, methods: { password: false, passkey: false }, setupRequired: false, legacyToken: true, accounts: false };
+    return r.ok ? await r.json() : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---- views ----
 function show(...visible) {
   for (const id of SECTIONS) $(id).hidden = !visible.includes(id);
@@ -95,7 +106,7 @@ async function showLogin(message = "") {
   $("who").hidden = true;
   $("logout").hidden = true;
   mode = "anon";
-  if (!session || message) session = await fetch("/auth/session").then((r) => r.json()).catch(() => ({ methods: { password: true, passkey: false }, setupRequired: false }));
+  if (!session || message) session = (await loadSession()) ?? { methods: { password: false, passkey: false }, setupRequired: false, legacyToken: true, accounts: false };
   show("login");
   auth.showLogin($("login"), session, {
     message,
@@ -278,7 +289,7 @@ async function boot() {
   probed = false;
   lastStatus = null;
   say("");
-  session = await fetch("/auth/session").then((r) => r.json()).catch(() => null);
+  session = await loadSession();
   if (!session) { show(); toast("cannot reach the server", "error"); return; }
 
   const path = location.pathname;
@@ -291,13 +302,14 @@ async function boot() {
     return;
   }
 
+  let rejected = "";
   if (session.authenticated) mode = "session";
   else if (legacyToken) {
-    const ok = await fetch("/api/status", { headers: { authorization: `Bearer ${legacyToken}` } }).then((r) => r.ok);
-    if (ok) mode = "legacy";
-    else { legacyToken = ""; localStorage.removeItem(LEGACY_KEY); mode = "anon"; }
+    const status = await fetch("/api/status", { headers: { authorization: `Bearer ${legacyToken}` } }).then((r) => r.status).catch(() => 0);
+    if (status === 401 || status === 403 || status === 429) { rejected = status === 429 ? "too many attempts, wait a minute." : "token rejected."; legacyToken = ""; localStorage.removeItem(LEGACY_KEY); }
+    else if (status > 0) mode = "legacy"; // reachable (the services may still be unhappy: the dashboard says so)
   }
-  if (mode === "anon") { await showLogin(); return; }
+  if (mode === "anon") { await showLogin(rejected); return; }
 
   const role = mode === "legacy" ? "admin" : session.user.role;
   readOnly = role === "viewer";
@@ -315,7 +327,7 @@ async function boot() {
 
   available = ["services"];
   if (mode === "session") available.push("account");
-  if (role === "admin") available.push("users", "audit");
+  if (role === "admin" && session.accounts !== false) available.push("users", "audit");
   tab = "services";
   buildTabs();
   show("dash");

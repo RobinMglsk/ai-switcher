@@ -74,6 +74,7 @@ export function createAuth({ ctx }) {
       body.push(el("div", { class: "stack" }, el("p", { class: "label" }, "passkey"), btn));
     }
 
+    const accounts = session.accounts !== false;
     const user = field("username", { type: "text", autocomplete: "username", required: true, maxlength: 64 });
     const pass = field("password", { type: "password", autocomplete: "current-password", required: true, maxlength: 256 });
     const otp = field("one-time code", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", required: true, maxlength: 40 });
@@ -95,18 +96,18 @@ export function createAuth({ ctx }) {
         await ctx.signedIn();
       });
     });
-    body.push(form);
+    if (accounts) body.push(form);
 
     if (session.legacyToken) {
-      const token = field("shared token", { type: "password", autocomplete: "off", required: true });
+      const token = field(accounts ? "shared token" : "bearer token", { id: "token", type: "password", autocomplete: "off", required: true });
       const go = el("button", { type: "submit", class: "btn btn-ghost" }, "Use token");
-      const legacy = el("form", { class: "stack" }, token.row, go);
+      const legacy = el("form", { class: "stack", id: accounts ? "legacy-form" : "login-form" }, token.row, go);
       legacy.addEventListener("submit", (e) => { e.preventDefault(); onLegacy(token.input.value.trim()); });
-      body.push(el("details", { class: "legacy" }, el("summary", {}, "Use the shared token (older setups)"), legacy));
+      body.push(accounts ? el("details", { class: "legacy" }, el("summary", {}, "Use the shared token (older setups)"), legacy) : legacy);
     }
 
     root.replaceChildren(term("auth", el("p", { class: "prompt" }, el("span", {}, "$"), " ai-switch login"), ...body, err));
-    (session.methods.passkey && passkeysSupported() ? root.querySelector("#login-passkey") : user.input)?.focus();
+    (session.methods.passkey && passkeysSupported() ? root.querySelector("#login-passkey") : accounts ? user.input : root.querySelector("input"))?.focus();
   }
 
   // ---- enrollment link ----------------------------------------------------------------------------------------------
