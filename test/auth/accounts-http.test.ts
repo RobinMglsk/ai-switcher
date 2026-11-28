@@ -543,6 +543,8 @@ describe("the contract of the new routes", () => {
       "GET /api/account/tokens": "account.self",
       "POST /api/account/tokens": "account.self",
       "DELETE /api/account/tokens/:id": "account.self",
+      "GET /api/account/authorizations": "account.self",
+      "DELETE /api/account/authorizations/:id": "account.self",
       "GET /api/tokens": "tokens.manage.all",
       "DELETE /api/tokens/:id": "tokens.manage.all",
       "GET /api/users": "users.read",

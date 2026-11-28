@@ -8,6 +8,7 @@ import type { NewPasskey, PasskeyStore } from "./passkeys.js";
 import type { Role } from "./permissions.js";
 import { actorOf, type Principal } from "./principal.js";
 import type { SessionInfo, SessionStore } from "./sessions.js";
+import type { OAuthStore } from "./oauth.js";
 import type { TokenStore } from "./tokens.js";
 import { generateTotpSecret, otpauthUrl, verifyTotp } from "./totp.js";
 import { USERNAME_RE, validateUsername, type User, type UserRow, type UserStore } from "./users.js";
@@ -29,6 +30,7 @@ export interface AccountsOptions {
   users: UserStore;
   sessions: SessionStore;
   tokens?: TokenStore;
+  oauth?: OAuthStore;
   invites: InviteStore;
   audit: AuditSink;
   masterKey: Buffer;
@@ -433,7 +435,8 @@ export class AccountService {
       this.o.users.setDisabled(id, change.disabled);
       if (change.disabled) {
         this.o.sessions.revokeForUser(id);
-        this.o.tokens?.revokeForUser(id); // enabling the person again must not bring old tokens back
+        this.o.tokens?.revokeForUser(id);
+        this.o.oauth?.revokeForUser(id); // enabling the person again must not bring old tokens back
       }
       this.o.audit.record({ actor: actorOf(actor), ...meta, action: change.disabled ? "user.disabled" : "user.enabled", target: row.username, outcome: "allowed" });
     }
@@ -472,6 +475,7 @@ export class AccountService {
     this.o.users.clearCredentials(id);
     this.o.sessions.revokeForUser(id);
     this.o.tokens?.revokeForUser(id);
+    this.o.oauth?.revokeForUser(id);
     const { token } = this.o.invites.create({ purpose: "reset", username: null, role: row.role, userId: id, createdBy: actor.name });
     this.o.audit.record({ actor: actorOf(actor), ...meta, action: "user.reset", target: row.username, outcome: "allowed" });
     return { token, link: this.link(token) };

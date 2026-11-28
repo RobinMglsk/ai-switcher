@@ -9,6 +9,8 @@ import type { ScryptParams } from "./auth/crypto.js";
 import type { AuthDb } from "./auth/db.js";
 import { InviteStore } from "./auth/invites.js";
 import { ChallengeStore, PasskeyService, PasskeyStore, type PasskeyConfig } from "./auth/passkeys.js";
+import { OAuthProvider, OAuthService, OAuthStore } from "./auth/oauth.js";
+import { registerOAuthRoutes, type OAuthRoutesDeps } from "./auth/oauth-routes.js";
 import { registerAccountRoutes, type AccountRoutesDeps } from "./auth/routes.js";
 import { SessionProvider } from "./auth/session-provider.js";
 import { DEFAULT_SESSION_POLICY, SessionStore, type SessionPolicy } from "./auth/sessions.js";
@@ -100,6 +102,9 @@ function parseBody<S extends z.ZodTypeAny>(schema: S, body: unknown): z.infer<S>
   throw new AppError(`invalid request: ${first?.path.join(".") || "body"} ${first?.message ?? ""}`.trim(), 400);
 }
 
+/** Paths that must declare what they need: the API, sign-in, OAuth and the MCP endpoint. */
+const guarded = (path: string) => /^\/(api|auth|oauth|\.well-known)\//.test(path) || path === "/mcp";
+
 const flag = (v: string | undefined) => v === "true" || v === "1";
 
 /** Route options that declare the permission a route needs, and optionally how to describe the action in the audit log. */
@@ -155,12 +160,22 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   const limiter = opts.limiter ?? new FailureLimiter();
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 1_000_000 });
 
+  // OAuth token and registration requests are form-encoded (RFC 6749); a repeated field is an error, not "last one wins"
+  app.addContentTypeParser("application/x-www-form-urlencoded", { parseAs: "string" }, (_req, body, done) => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of new URLSearchParams(body as string)) {
+      if (k in out) return done(new AppError(`parameter ${k.slice(0, 40)} is repeated`, 400));
+      out[k] = v;
+    }
+    done(null, out);
+  });
+
   // Fail closed: a route under /api or /mcp that forgets to declare what it needs would be open to any valid credential.
   const routeTable: RouteInfo[] = [];
   app.decorate("routeTable", routeTable);
   app.addHook("onRoute", (route) => {
     const url = route.url;
-    if (!(url.startsWith("/api/") || url.startsWith("/auth/") || url === "/mcp")) return;
+    if (!guarded(url)) return;
     const c = route.config ?? {};
     if (!(c.permission || c.public || c.optionalAuth || c.authOnly)) throw new Error(`route ${String(route.method)} ${url} declares no permission`);
     for (const method of ([] as string[]).concat(route.method as string | string[])) {
@@ -209,6 +224,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   const providers: AuthProvider[] = [];
   let legacyEnabled = (): boolean => true;
   let accountRoutes: AccountRoutesDeps | undefined;
+  let oauthRoutes: OAuthRoutesDeps | undefined;
   if (acc) {
     const secure = acc.secureCookies ?? acc.origin?.startsWith("https:") ?? false;
     const mode = acc.legacyToken ?? "auto";
@@ -219,9 +235,10 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     const origin = acc.origin?.replace(/\/+$/, "");
     const expectedOrigins = (r: { protocol: string; host: string | undefined }) => (origin ? [origin] : r.host ? [`${r.protocol}://${r.host}`] : []);
     const tokenStore = new TokenStore(acc.db, acc.now);
+    const oauthStore = origin ? new OAuthStore(acc.db, acc.now) : undefined; // OAuth needs one fixed public address to be the issuer
     const passkeyStore = acc.passkeys ? new PasskeyStore(acc.db, acc.now) : undefined;
     const service = new AccountService({
-      db: acc.db, users, sessions, tokens: tokenStore, invites, masterKey: acc.masterKey, origin, issuer: acc.issuer, now: acc.now, scrypt: acc.scrypt, passkeys: passkeyStore,
+      db: acc.db, users, sessions, tokens: tokenStore, oauth: oauthStore, invites, masterKey: acc.masterKey, origin, issuer: acc.issuer, now: acc.now, scrypt: acc.scrypt, passkeys: passkeyStore,
       audit: { record, throttled: recordThrottled },
       onFirstAdmin: () => {
         if (mode !== "auto") return;
@@ -239,6 +256,15 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     const tokens = { store: tokenStore, service: new TokenService(tokenStore, users, { record, throttled: recordThrottled }) };
     const name = cookieName(secure);
     providers.push(new SessionProvider(sessions, name, (r) => expectedOrigins(r)), new TokenProvider(tokenStore));
+    if (oauthStore && origin) {
+      providers.push(new OAuthProvider(oauthStore));
+      oauthRoutes = {
+        service: new OAuthService({ store: oauthStore, origin, audit: { record, throttled: recordThrottled } }), users, sessions, limiter,
+        meta: (req) => ({ ip: req.ip, userAgent: req.headers["user-agent"] ?? null, requestId: String(req.id) }),
+        sendIndex: (reply) => reply.header("content-security-policy", CSP).type("text/html; charset=utf-8").send(indexHtml),
+        registrations: new FailureLimiter(20, 3600_000),
+      };
+    }
     accountRoutes = {
       service, users, sessions, invites, cookie: { name, secure }, limiter, expectedOrigins, meta: (req) => ({ ip: req.ip, userAgent: req.headers["user-agent"] ?? null, requestId: String(req.id) }), record, legacyEnabled, passkeys, tokens,
     };
@@ -262,7 +288,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   // ---- everything under /api, /auth and /mcp needs a valid credential (unless public), and the permission its route declares
   app.addHook("onRequest", async (req: FastifyRequest, reply: FastifyReply) => {
     const path = req.url.split("?")[0]!;
-    if (!(path.startsWith("/api/") || path.startsWith("/auth/") || path === "/mcp")) return;
+    if (!guarded(path)) return;
     const cfg = req.routeOptions.config ?? {};
     if (cfg.public) return;
 
@@ -272,6 +298,8 @@ export function buildApp(opts: AppOptions): FastifyInstance {
       const action = result.status === 429 ? "auth.blocked" : "auth.failed";
       recordThrottled(`${req.ip}|${action}`, { actor: anonymous, ...meta(req), action, outcome: "denied", detail: { reason: result.reason, path: path } });
       for (const [k, v] of Object.entries(result.headers)) reply.header(k, v);
+      // RFC 9728: tell an MCP client where to learn how to sign in
+      if (path === "/mcp" && result.status === 401 && oauthRoutes) reply.header("www-authenticate", `Bearer resource_metadata="${oauthRoutes.service.issuer}/.well-known/oauth-protected-resource"`);
       return reply.code(result.status).send({ error: result.error });
     }
     const principal = result.principal;
@@ -319,6 +347,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   });
 
   if (accountRoutes) registerAccountRoutes(app, accountRoutes);
+  if (oauthRoutes) registerOAuthRoutes(app, oauthRoutes);
 
   // ---- REST API
   app.get("/api/status", needs("status.read"), async () => manager.status());

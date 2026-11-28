@@ -149,6 +149,49 @@ export const MIGRATIONS: Migration[] = [
     ) STRICT;
     CREATE INDEX api_tokens_user ON api_tokens (user_id);`,
   },
+  {
+    version: 6,
+    name: "oauth",
+    sql: `CREATE TABLE oauth_clients (
+      client_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      redirect_uris TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      last_used_at INTEGER
+    ) STRICT;
+    CREATE TABLE oauth_grants (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      client_id TEXT NOT NULL REFERENCES oauth_clients (client_id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+      scopes TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      last_used_at INTEGER,
+      last_used_ip TEXT,
+      revoked_at INTEGER
+    ) STRICT;
+    CREATE INDEX oauth_grants_user ON oauth_grants (user_id);
+    CREATE TABLE oauth_codes (
+      code_hash TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL REFERENCES oauth_clients (client_id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+      redirect_uri TEXT NOT NULL,
+      challenge TEXT NOT NULL,
+      scopes TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER,
+      grant_id INTEGER REFERENCES oauth_grants (id) ON DELETE CASCADE
+    ) STRICT;
+    CREATE TABLE oauth_tokens (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      grant_id INTEGER NOT NULL REFERENCES oauth_grants (id) ON DELETE CASCADE,
+      access_hash TEXT NOT NULL UNIQUE,
+      access_expires_at INTEGER NOT NULL,
+      refresh_hash TEXT NOT NULL UNIQUE,
+      refresh_expires_at INTEGER NOT NULL,
+      refresh_used_at INTEGER,
+      created_at INTEGER NOT NULL
+    ) STRICT;`,
+  },
 ];
 
 export type Row = Record<string, unknown>;
