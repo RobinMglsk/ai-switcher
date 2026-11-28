@@ -8,6 +8,7 @@ import { cookieName } from "./auth/cookies.js";
 import type { ScryptParams } from "./auth/crypto.js";
 import type { AuthDb } from "./auth/db.js";
 import { InviteStore } from "./auth/invites.js";
+import { ChallengeStore, PasskeyService, PasskeyStore, type PasskeyConfig } from "./auth/passkeys.js";
 import { registerAccountRoutes, type AccountRoutesDeps } from "./auth/routes.js";
 import { SessionProvider } from "./auth/session-provider.js";
 import { DEFAULT_SESSION_POLICY, SessionStore, type SessionPolicy } from "./auth/sessions.js";
@@ -49,6 +50,8 @@ export interface AccountsSetup {
   lockout?: Partial<LockoutPolicy>;
   /** auto: the shared token stops working once the first administrator has enrolled. on / off: always / never */
   legacyToken?: "auto" | "on" | "off";
+  /** Passkeys (WebAuthn). Needs a host name for rpId and the exact https origin */
+  passkeys?: PasskeyConfig;
   scrypt?: ScryptParams;
   now?: () => number;
 }
@@ -214,8 +217,9 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     const invites = new InviteStore(acc.db, acc.now);
     const origin = acc.origin?.replace(/\/+$/, "");
     const expectedOrigins = (r: { protocol: string; host: string | undefined }) => (origin ? [origin] : r.host ? [`${r.protocol}://${r.host}`] : []);
+    const passkeyStore = acc.passkeys ? new PasskeyStore(acc.db, acc.now) : undefined;
     const service = new AccountService({
-      db: acc.db, users, sessions, invites, masterKey: acc.masterKey, origin, issuer: acc.issuer, now: acc.now, scrypt: acc.scrypt,
+      db: acc.db, users, sessions, invites, masterKey: acc.masterKey, origin, issuer: acc.issuer, now: acc.now, scrypt: acc.scrypt, passkeys: passkeyStore,
       audit: { record, throttled: recordThrottled },
       onFirstAdmin: () => {
         if (mode !== "auto") return;
@@ -223,10 +227,17 @@ export function buildApp(opts: AppOptions): FastifyInstance {
         record({ actor: { kind: "system", id: null, name: "ai-switch" }, action: "auth.legacy_token_disabled", outcome: "allowed", detail: { reason: "the first administrator enrolled" } });
       },
     });
+    const passkeys =
+      acc.passkeys && passkeyStore
+        ? {
+            store: passkeyStore,
+            service: new PasskeyService({ config: acc.passkeys, db: acc.db, users, sessions, passkeys: passkeyStore, challenges: new ChallengeStore(acc.db, acc.now), accounts: service, audit: { record, throttled: recordThrottled }, now: acc.now }),
+          }
+        : undefined;
     const name = cookieName(secure);
     providers.push(new SessionProvider(sessions, name, (r) => expectedOrigins(r)));
     accountRoutes = {
-      service, users, sessions, invites, cookie: { name, secure }, limiter, expectedOrigins, meta: (req) => ({ ip: req.ip, userAgent: req.headers["user-agent"] ?? null, requestId: String(req.id) }), record, legacyEnabled,
+      service, users, sessions, invites, cookie: { name, secure }, limiter, expectedOrigins, meta: (req) => ({ ip: req.ip, userAgent: req.headers["user-agent"] ?? null, requestId: String(req.id) }), record, legacyEnabled, passkeys,
     };
   }
   const auth = new AuthService({ providers: [...providers, ...(opts.providers ?? []), new LegacyTokenProvider(token, legacyEnabled)], limiter });

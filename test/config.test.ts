@@ -65,7 +65,7 @@ describe("config", () => {
     it("is optional and defaults the data directory", () => {
       expect(parseConfig(testConfig).auth).toBeUndefined();
       expect(parseConfig({ ...testConfig, auth: {} }).auth).toEqual({
-        dataDir: "/data", issuer: "AI Switch", legacyToken: "auto",
+        dataDir: "/data", issuer: "AI Switch", legacyToken: "auto", passkeys: true,
         session: { idleMinutes: 480, absoluteDays: 7, stepUpMinutes: 10 },
         lockout: { maxFailures: 5, baseSeconds: 30, maxMinutes: 15 },
       });
@@ -78,6 +78,19 @@ describe("config", () => {
       expect(parseConfig({ ...testConfig, auth: { origin: "https://ai-switch.home.arpa:8765/" } }).auth?.origin).toBe("https://ai-switch.home.arpa:8765");
       expect(parseConfig({ ...testConfig, auth: { origin: "https://ai.test/some/path?x=1" } }).auth?.origin).toBe("https://ai.test");
       for (const bad of ["ai.test", "ftp://ai.test", "javascript:alert(1)", ""]) expect(() => parseConfig({ ...testConfig, auth: { origin: bad } }), bad).toThrow();
+    });
+    it("passkeys need a host name and https: an IP address, plain http and a foreign rpId are refused", () => {
+      const origin = (o: string, extra: object = {}) => ({ ...testConfig, auth: { origin: o, ...extra } });
+      expect(parseConfig(origin("https://ai-switch.home.arpa:8765")).auth?.origin).toBe("https://ai-switch.home.arpa:8765");
+      expect(parseConfig(origin("http://localhost:8765")).auth?.origin).toBe("http://localhost:8765");
+      expect(() => parseConfig(origin("https://192.0.2.10:8765"))).toThrow(/not an IP address/);
+      expect(() => parseConfig(origin("https://[::1]:8765"))).toThrow(/not an IP address/);
+      expect(() => parseConfig(origin("http://ai-switch.home.arpa:8765"))).toThrow(/https/);
+      expect(() => parseConfig(origin("https://ai-switch.home.arpa", { rpId: "evil.example" }))).toThrow(/rpId/);
+      expect(parseConfig(origin("https://ai.home.arpa", { rpId: "home.arpa" })).auth?.rpId).toBe("home.arpa");
+      // an IP address or plain http is fine when passkeys are switched off
+      expect(parseConfig(origin("https://192.0.2.10:8765", { passkeys: false })).auth?.passkeys).toBe(false);
+      expect(parseConfig(origin("http://192.0.2.10:8765", { passkeys: false })).auth?.origin).toBe("http://192.0.2.10:8765");
     });
     it("bounds the session and lockout policy", () => {
       for (const auth of [{ session: { idleMinutes: 1 } }, { session: { absoluteDays: 365 } }, { lockout: { maxFailures: 1 } }, { lockout: { maxFailures: 500 } }, { legacyToken: "maybe" }]) {

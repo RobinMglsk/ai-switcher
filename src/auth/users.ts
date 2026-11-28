@@ -1,4 +1,5 @@
 import { AppError } from "../service.js";
+import { randomToken } from "./crypto.js";
 import type { AuthDb } from "./db.js";
 import { isRole, type Role } from "./permissions.js";
 
@@ -30,6 +31,7 @@ export interface UserRow {
   locked_until: number;
   created_at: number;
   last_login_at: number | null;
+  webauthn_handle: string | null;
 }
 
 export interface LockoutPolicy {
@@ -114,10 +116,26 @@ export class UserStore {
   setTotp(id: number, secretEnc: string): void {
     this.db.run("UPDATE users SET totp_secret_enc = ?, totp_last_step = 0 WHERE id = ?", secretEnc, id);
   }
-  /** Back to a blank account that must enroll again (admin reset). */
+  /** Back to a blank account that must enroll again (admin reset): password, one-time codes, recovery codes and passkeys. */
   clearCredentials(id: number): void {
     this.db.run("UPDATE users SET password_hash = NULL, totp_secret_enc = NULL, totp_last_step = 0, failed_count = 0, locked_until = 0 WHERE id = ?", id);
     this.db.run("DELETE FROM recovery_codes WHERE user_id = ?", id);
+    this.db.run("DELETE FROM credentials WHERE user_id = ?", id);
+    this.db.run("DELETE FROM pending_password WHERE user_id = ?", id);
+  }
+
+  /** The stable, random handle the authenticator stores for this person (the WebAuthn "user.id"). Created on first use. */
+  webauthnHandle(id: number): string {
+    const row = this.row(id);
+    if (!row) throw new AppError("no such user", 404);
+    if (row.webauthn_handle) return row.webauthn_handle;
+    const handle = randomToken(32);
+    this.db.run("UPDATE users SET webauthn_handle = ? WHERE id = ? AND webauthn_handle IS NULL", handle, id);
+    return this.row(id)!.webauthn_handle!;
+  }
+
+  setWebauthnHandle(id: number, handle: string): void {
+    this.db.run("UPDATE users SET webauthn_handle = ? WHERE id = ? AND webauthn_handle IS NULL", handle, id);
   }
 
   isLocked(row: UserRow): boolean {

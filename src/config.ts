@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 
@@ -69,6 +70,10 @@ const authSchema = z.object({
     .optional(),
   /** Shown in authenticator apps next to the account name */
   issuer: z.string().min(1).max(40).default("AI Switch"),
+  /** Passkeys need an origin with a host name (not an IP address) and https, or localhost. Set false to use only password and code */
+  passkeys: z.boolean().default(true),
+  /** The host name passkeys are bound to. Defaults to the host of the origin; changing it later invalidates every passkey */
+  rpId: z.string().min(1).max(253).optional(),
   session: z
     .object({
       idleMinutes: z.number().int().min(5).max(24 * 60).default(8 * 60),
@@ -85,6 +90,17 @@ const authSchema = z.object({
     .default({ maxFailures: 5, baseSeconds: 30, maxMinutes: 15 }),
   /** auto: the shared token stops working once the first administrator has enrolled. on / off: keep it / never allow it */
   legacyToken: z.enum(["auto", "on", "off"]).default("auto"),
+}).superRefine((a, ctx) => {
+  if (!a.origin || !a.passkeys) return;
+  const url = new URL(a.origin);
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host)) {
+    ctx.addIssue({ code: "custom", path: ["origin"], message: "passkeys need a host name in the origin, not an IP address (set passkeys to false to use only password and code)" });
+    return;
+  }
+  if (url.protocol !== "https:" && host !== "localhost") ctx.addIssue({ code: "custom", path: ["origin"], message: "passkeys need https (or localhost)" });
+  const rp = a.rpId ?? host;
+  if (host !== rp && !host.endsWith(`.${rp}`)) ctx.addIssue({ code: "custom", path: ["rpId"], message: `rpId "${rp}" must be the origin's host name or a parent domain of it` });
 });
 
 export const configSchema = z

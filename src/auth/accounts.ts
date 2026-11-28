@@ -4,6 +4,7 @@ import type { AuditInput } from "./audit.js";
 import { decrypt, dummyVerify, encrypt, hashPassword, hmacHex, verifyPassword, type ScryptParams, DEFAULT_SCRYPT } from "./crypto.js";
 import type { AuthDb } from "./db.js";
 import type { InviteStore, Invite, InvitePurpose } from "./invites.js";
+import type { NewPasskey, PasskeyStore } from "./passkeys.js";
 import type { Role } from "./permissions.js";
 import { actorOf, type Principal } from "./principal.js";
 import type { SessionInfo, SessionStore } from "./sessions.js";
@@ -34,6 +35,8 @@ export interface AccountsOptions {
   origin?: string;
   now?: () => number;
   scrypt?: ScryptParams;
+  /** Present when passkeys are enabled (they are then counted as a way to sign in) */
+  passkeys?: PasskeyStore;
   /** Called when the first administrator finishes enrolling (the legacy shared token then switches itself off) */
   onFirstAdmin?: () => void;
 }
@@ -77,6 +80,11 @@ export interface EnrollStart {
   username: string;
   secret: string;
   otpauthUrl: string;
+}
+
+export interface EnrollWithPasskey {
+  user: User;
+  session: { token: string; id: number; expiresAt: number };
 }
 
 export interface EnrollFinish {
@@ -208,6 +216,102 @@ export class AccountService {
     const invite = this.o.invites.peek(token);
     if (!invite) throw new AppError("this link is invalid or has expired", 404);
     return invite;
+  }
+
+  openInviteById(token: string): Invite {
+    return this.openInvite(token);
+  }
+
+  /** Who an invite is for, before a passkey is registered: fixes the username (the first-admin link lets the person choose). */
+  prepareInviteIdentity(token: string, requested: string | undefined): { username: string; userId: number | null; inviteId: number } {
+    const invite = this.openInvite(token);
+    if (invite.purpose === "reset") {
+      const row = this.o.users.row(invite.userId ?? -1);
+      if (!row) throw new AppError("this link is invalid or has expired", 404);
+      return { username: row.username, userId: row.id, inviteId: invite.id };
+    }
+    const username = invite.username ?? validateUsername(requested);
+    if (this.o.users.rowByUsername(username)) throw new AppError(`the username "${username}" is taken`, 409);
+    if (invite.username === null) this.o.invites.setUsername(invite.id, username);
+    return { username, userId: null, inviteId: invite.id };
+  }
+
+  /** The passkey is the whole account: no password, no authenticator app. Signs the person in. */
+  finishEnrollWithPasskey(token: string, passkey: NewPasskey, handle: string, meta: RequestMeta): EnrollWithPasskey {
+    const invite = this.openInvite(token);
+    const firstAdmin = invite.purpose === "setup";
+    const userId = this.o.db.transaction(() => {
+      if (!this.o.invites.consume(invite.id)) throw new AppError("this link was already used", 409);
+      let id: number;
+      if (invite.purpose === "reset") {
+        id = invite.userId!;
+      } else {
+        const username = invite.username!;
+        if (this.o.users.rowByUsername(username)) throw new AppError(`the username "${username}" is taken`, 409);
+        id = this.o.users.create({ username, role: invite.role }).id;
+      }
+      this.o.users.setWebauthnHandle(id, handle);
+      this.o.passkeys!.add(id, passkey);
+      this.o.users.recordSuccess(id, null);
+      return id;
+    });
+    const session = this.o.sessions.create(userId, "passkey", meta.ip, meta.userAgent);
+    const user = this.o.users.get(userId)!;
+    const actor = { kind: "session", id: String(userId), name: user.username };
+    this.o.audit.record({ actor, ...meta, action: invite.purpose === "reset" ? "user.reset_completed" : "user.enrolled", target: user.username, outcome: "allowed", detail: { role: user.role, purpose: invite.purpose, method: "passkey" } });
+    this.o.audit.record({ actor, ...meta, action: "auth.login", outcome: "allowed", detail: { method: "passkey", enrollment: true } });
+    if (firstAdmin) this.o.onFirstAdmin?.();
+    return { user, session };
+  }
+
+  /** Every person must keep at least one complete way to sign in: a passkey, or a password with its one-time code. */
+  assertCanDropMethod(userId: number, drop: { passkeys?: number; passwordLogin?: boolean }): void {
+    const row = this.o.users.row(userId);
+    if (!row) throw new AppError("no such user", 404);
+    const passkeys = (this.o.passkeys?.count(userId) ?? 0) - (drop.passkeys ?? 0);
+    const passwordLogin = !drop.passwordLogin && row.password_hash !== null && row.totp_secret_enc !== null;
+    if (passkeys < 1 && !passwordLogin) throw new AppError("you must keep at least one way to sign in: add another passkey, or a password with an authenticator, first", 409);
+  }
+
+  /** First half of adding password + one-time code to an account that has only passkeys. */
+  async addPasswordStart(session: SessionInfo, input: { password: string }, meta: RequestMeta): Promise<EnrollStart> {
+    const row = this.o.users.row(session.userId);
+    if (!row) throw new AppError("no such user", 404);
+    if (row.password_hash !== null && row.totp_secret_enc !== null) throw new AppError("this account already signs in with a password and a code", 409);
+    const password = validatePassword(input.password, row.username);
+    const secret = generateTotpSecret();
+    const hash = await hashPassword(password, this.scrypt);
+    this.o.db.run(
+      "INSERT INTO pending_password (user_id, password_hash, totp_enc, expires_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET password_hash = excluded.password_hash, totp_enc = excluded.totp_enc, expires_at = excluded.expires_at",
+      row.id, hash, encrypt(secret, this.o.masterKey), this.now() + 10 * 60_000,
+    );
+    void meta;
+    return { username: row.username, secret, otpauthUrl: otpauthUrl({ issuer: this.issuer, account: row.username, secret }) };
+  }
+
+  addPasswordFinish(session: SessionInfo, input: { code: string }, meta: RequestMeta): string[] {
+    const pending = this.o.db.get<{ password_hash: string; totp_enc: string; expires_at: number }>("SELECT * FROM pending_password WHERE user_id = ?", session.userId);
+    if (!pending || pending.expires_at <= this.now()) throw new AppError("start again: the setup expired", 409);
+    const step = verifyTotp(decrypt(pending.totp_enc, this.o.masterKey), input.code, this.now(), 0);
+    if (step === null) throw new AppError("that code is not right: check the time on your phone and try the next one", 400);
+    this.o.db.transaction(() => {
+      this.o.users.setPasswordHash(session.userId, pending.password_hash);
+      this.o.users.setTotp(session.userId, pending.totp_enc);
+      this.o.users.recordSuccess(session.userId, step);
+      this.o.db.run("DELETE FROM pending_password WHERE user_id = ?", session.userId);
+    });
+    const codes = this.issueRecoveryCodes(session.userId);
+    this.o.audit.record({ actor: { kind: "session", id: String(session.userId), name: session.username }, ...meta, action: "account.password_login_enabled", outcome: "allowed" });
+    return codes;
+  }
+
+  removePasswordLogin(session: SessionInfo, meta: RequestMeta): void {
+    this.assertCanDropMethod(session.userId, { passwordLogin: true });
+    this.o.db.transaction(() => {
+      this.o.db.run("UPDATE users SET password_hash = NULL, totp_secret_enc = NULL, totp_last_step = 0 WHERE id = ?", session.userId);
+      this.o.db.run("DELETE FROM recovery_codes WHERE user_id = ?", session.userId);
+    });
+    this.o.audit.record({ actor: { kind: "session", id: String(session.userId), name: session.username }, ...meta, action: "account.password_login_removed", outcome: "allowed" });
   }
 
   /** First half: validate the password, generate the authenticator secret and keep both until a code proves the app works. */

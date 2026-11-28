@@ -6,6 +6,7 @@ import type { AuditInput } from "./audit.js";
 import { clearCookie, serializeCookie } from "./cookies.js";
 import type { FailureLimiter } from "./legacy.js";
 import type { InviteStore } from "./invites.js";
+import type { PasskeyService, PasskeyStore } from "./passkeys.js";
 import { ROLES } from "./permissions.js";
 import type { Principal } from "./principal.js";
 import type { AuthRequest } from "./service.js";
@@ -25,6 +26,8 @@ export interface AccountRoutesDeps {
   record: (input: AuditInput) => void;
   /** Whether the legacy shared token still works (shown to administrators) */
   legacyEnabled: () => boolean;
+  /** Present when passkeys are enabled */
+  passkeys?: { service: PasskeyService; store: PasskeyStore };
 }
 
 const password = z.string().min(1).max(256);
@@ -35,6 +38,8 @@ const startBody = z.object({ password, username: z.string().max(64).optional() }
 const finishBody = z.object({ code }).strict();
 const stepUpBody = z.object({ password, otp: code }).strict();
 const changePasswordBody = z.object({ current: password, otp: code, next: password }).strict();
+const webauthnBody = z.object({ challengeId: z.string().min(1).max(64), response: z.record(z.string(), z.unknown()), name: z.string().max(40).optional() }).strict();
+const inviteOptionsBody = z.object({ username: z.string().max(64).optional() }).strict();
 const inviteBody = z.object({ username: z.string().max(64), role: z.enum(ROLES) }).strict();
 const updateBody = z.object({ role: z.enum(ROLES).optional(), disabled: z.boolean().optional() }).strict().refine((b) => b.role !== undefined || b.disabled !== undefined, "nothing to change");
 
@@ -95,7 +100,7 @@ export function registerAccountRoutes(app: FastifyInstance, d: AccountRoutesDeps
       user: signedIn ? publicUser(d.users.get(signedIn.userId!)!) : undefined,
       stepUpUntil: signedIn?.stepUpUntil ?? 0,
       setupRequired: d.users.count() === 0,
-      methods: { password: true },
+      methods: { password: true, passkey: d.passkeys !== undefined },
     };
   });
 
@@ -158,6 +163,9 @@ export function registerAccountRoutes(app: FastifyInstance, d: AccountRoutesDeps
       user: publicUser(d.users.get(p.userId!)!),
       stepUpUntil: current.stepUpUntil,
       recoveryCodesLeft: d.service.recoveryCodesLeft(p.userId!),
+      passkeysAvailable: d.passkeys !== undefined,
+      passkeys: d.passkeys?.store.list(p.userId!) ?? [],
+      passwordLogin: d.users.row(p.userId!)?.password_hash != null && d.users.row(p.userId!)?.totp_secret_enc != null,
       sessions: d.sessions.list(p.userId!).map((s) => ({ id: s.id, current: s.id === current.id, method: s.method, createdAt: s.createdAt, lastSeenAt: s.lastSeenAt, ip: s.ip, userAgent: s.userAgent })),
     };
   });
@@ -187,6 +195,74 @@ export function registerAccountRoutes(app: FastifyInstance, d: AccountRoutesDeps
     const ended = d.sessions.revokeForUser(p.userId!, p.sessionId);
     d.record({ actor: { kind: "session", id: String(p.userId), name: p.name }, ...d.meta(req), action: "account.sessions_revoked", outcome: "allowed", detail: { ended } });
     return { ended };
+  });
+
+  // ---- passkeys (only when configured) ---------------------------------------------------------------------------------
+
+  const pk = d.passkeys;
+  if (pk) {
+    app.post("/auth/passkey/options", { config: { public: true } }, async (req) => {
+      assertOrigin(req);
+      gate(req);
+      return pk.service.loginOptions();
+    });
+
+    app.post("/auth/passkey/verify", { config: { public: true } }, async (req, reply) => {
+      assertOrigin(req);
+      gate(req);
+      const b = parse(webauthnBody, req.body);
+      const r = await counted(req, () => pk.service.login({ challengeId: b.challengeId, response: b.response as never }, d.meta(req)));
+      setCookie(reply, r.session.token, r.session.expiresAt);
+      return { user: publicUser(r.user), passkey: r.passkey };
+    });
+
+    app.post<{ Params: { token: string } }>("/auth/invite/:token/passkey/options", { config: { public: true } }, async (req) => {
+      assertOrigin(req);
+      gate(req);
+      const b = parse(inviteOptionsBody, req.body);
+      return counted(req, () => pk.service.inviteOptions(req.params.token, b, d.meta(req)));
+    });
+
+    app.post<{ Params: { token: string } }>("/auth/invite/:token/passkey/verify", { config: { public: true } }, async (req, reply) => {
+      assertOrigin(req);
+      gate(req);
+      const b = parse(webauthnBody, req.body);
+      const r = await counted(req, () => pk.service.inviteFinish(req.params.token, { challengeId: b.challengeId, response: b.response as never, name: b.name }, d.meta(req)));
+      setCookie(reply, r.session.token, r.session.expiresAt);
+      return reply.code(201).send({ user: publicUser(r.user), recoveryCodes: [] });
+    });
+
+    app.post("/auth/passkey/step-up/options", { config: SESSION_ROUTE }, async (req) => pk.service.stepUpOptions(sessionOf(req)));
+
+    app.post("/auth/passkey/step-up/verify", { config: SESSION_ROUTE }, async (req) => {
+      const b = parse(webauthnBody, req.body);
+      gate(req);
+      const until = await counted(req, () => pk.service.stepUp(sessionOf(req), { challengeId: b.challengeId, response: b.response as never }, d.meta(req)));
+      return { stepUpUntil: until };
+    });
+
+    app.post("/api/account/passkeys/options", { config: { ...SESSION_ROUTE, stepUp: true } }, async (req) => pk.service.addOptions(sessionOf(req)));
+
+    app.post("/api/account/passkeys/verify", { config: { ...SESSION_ROUTE, stepUp: true } }, async (req, reply) => {
+      const b = parse(webauthnBody, req.body);
+      return reply.code(201).send({ passkey: await pk.service.addFinish(sessionOf(req), { challengeId: b.challengeId, response: b.response as never, name: b.name }, d.meta(req)) });
+    });
+
+    app.delete("/api/account/passkeys/:id", { config: { ...SESSION_ROUTE, stepUp: true } }, async (req) => {
+      pk.service.remove(sessionOf(req), idParam(req), d.meta(req));
+      return { ok: true };
+    });
+  }
+
+  // ---- password + one-time code on an account that signed up with a passkey ------------------------------------------
+
+  app.post("/api/account/password-login/start", { config: { ...SESSION_ROUTE, stepUp: true } }, async (req) => d.service.addPasswordStart(sessionOf(req), parse(z.object({ password }).strict(), req.body), d.meta(req)));
+
+  app.post("/api/account/password-login/finish", { config: { ...SESSION_ROUTE, stepUp: true } }, async (req) => ({ recoveryCodes: d.service.addPasswordFinish(sessionOf(req), parse(finishBody, req.body), d.meta(req)) }));
+
+  app.delete("/api/account/password-login", { config: { ...SESSION_ROUTE, stepUp: true } }, async (req) => {
+    d.service.removePasswordLogin(sessionOf(req), d.meta(req));
+    return { ok: true };
   });
 
   // ---- administrators ---------------------------------------------------------------------------------------------------

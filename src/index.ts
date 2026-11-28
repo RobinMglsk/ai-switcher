@@ -35,6 +35,7 @@ if (config.auth) {
     session: { idleMs: a.session.idleMinutes * 60_000, absoluteMs: a.session.absoluteDays * 24 * 3600_000, stepUpMs: a.session.stepUpMinutes * 60_000 },
     lockout: { maxFailures: a.lockout.maxFailures, baseSeconds: a.lockout.baseSeconds, maxSeconds: a.lockout.maxMinutes * 60 },
     legacyToken: a.legacyToken,
+    passkeys: a.origin && a.passkeys ? { rpId: a.rpId ?? new URL(a.origin).hostname, rpName: a.issuer, origin: a.origin } : undefined,
   };
 }
 
