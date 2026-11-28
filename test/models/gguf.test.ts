@@ -82,6 +82,17 @@ describe("fit", () => {
     expect(kvCacheBytes(await info(), 1000, "q8_0", "q8_0")).toBeCloseTo(131_072_000 * 34 / 64, -2);
   });
 
+  it("sizes the cache of models with a KV head list, and of compressed (MLA) caches", async () => {
+    const f = join(dir, "h.gguf");
+    writeFileSync(f, ggufBytes([["general.architecture", "str", "gemma"], ["gemma.block_count", "u32", 4], ["gemma.embedding_length", "u32", 1024], ["gemma.attention.head_count", "u32", 8], ["gemma.attention.head_count_kv", "arr-u32", [1, 1, 4, 2]]], [{ dims: [256, 4], type: 1 }]));
+    const list = await inspectGguf(f);
+    expect(list.headsKv).toEqual([1, 1, 4, 2]);
+    expect(kvCacheBytes(list, 10)).toBe(10 * 8 * (128 * 2 + 128 * 2)); // 8 KV heads in total, 128 wide
+    const g = join(dir, "d.gguf");
+    writeFileSync(g, ggufBytes([["general.architecture", "str", "deepseek2"], ["deepseek2.block_count", "u32", 10], ["deepseek2.attention.kv_lora_rank", "u32", 512], ["deepseek2.rope.dimension_count", "u32", 64]], [{ dims: [256, 4], type: 1 }]));
+    expect(kvCacheBytes(await inspectGguf(g), 100)).toBe(100 * 10 * (512 + 64) * 2);
+  });
+
   it("uses the budget of the GPU: carve-out plus GTT, never more than the RAM", () => {
     const b = memoryBudget(mem());
     expect(b.capacityBytes).toBe(122.5 * GIB);

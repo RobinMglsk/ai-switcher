@@ -189,7 +189,7 @@ export class ModelService {
       if (this.headers.size > 200) this.headers.clear();
       this.headers.set(key, info);
     }
-    const memory = (await this.opts.manager.status()).memory;
+    const memory = await this.opts.manager.memory();
     return { store: storeId, path, info, fit: assessFit(info, memory, opts) };
   }
 

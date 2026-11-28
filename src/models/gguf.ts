@@ -61,16 +61,6 @@ class Reader {
     return this.pos - this.start;
   }
 
-  async u8(): Promise<number> {
-    const o = await this.need(1);
-    this.pos += 1;
-    return this.buf.readUInt8(o);
-  }
-  async u16(): Promise<number> {
-    const o = await this.need(2);
-    this.pos += 2;
-    return this.buf.readUInt16LE(o);
-  }
   async u32(): Promise<number> {
     const o = await this.need(4);
     this.pos += 4;
