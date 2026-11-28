@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bearerFrom, FailureLimiter, tokenMatches } from "../src/auth.js";
+import { bearerFrom, FailureLimiter, tokenMatches } from "../../src/auth/legacy.js";
 
 describe("auth helpers", () => {
   it("parses bearer headers", () => {

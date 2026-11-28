@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { FONT_FILES, buildApp } from "../src/app.js";
-import { FailureLimiter } from "../src/auth.js";
+import { FailureLimiter } from "../src/auth/legacy.js";
 import { ServiceManager } from "../src/service.js";
 import { FakeDocker, fakeSystem, testConfig } from "./helpers.js";
 
