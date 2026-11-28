@@ -13,13 +13,24 @@ const TOKEN = "demo-token-0123456789";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const logo = (size) => fs.readFileSync(out("logo.svg"), "utf8").replace('width="256" height="256"', `width="${size}" height="${size}"`);
-const FONT = "'JetBrains Mono', ui-monospace, 'DejaVu Sans Mono', Menlo, Consolas, monospace";
 
-const brand = (w, h, extra = "") => `<body style="margin:0;width:${w}px;height:${h}px;background:#07090a;color:#cfe8d8;font-family:${FONT};
-  display:flex;align-items:center;justify-content:center;gap:56px;background-image:linear-gradient(#0f1a14 1px,transparent 1px),linear-gradient(90deg,#0f1a14 1px,transparent 1px);background-size:40px 40px">
-  ${logo(h > 400 ? 240 : 200)}
-  <div><div style="font-size:${h > 400 ? 104 : 92}px;font-weight:800;letter-spacing:.16em">AI SWITCH</div>
-  <div style="font-size:30px;color:#6f8a7a;margin-top:14px">Switch ComfyUI and llama.cpp on one GPU.</div>${extra}</div></body>`;
+const brand = (w, h, extra = "") => `<style>
+  @font-face{font-family:Archivo;src:url(/fonts/Archivo-normal.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%}
+  @font-face{font-family:"Instrument Serif";src:url(/fonts/InstrumentSerif-italic.woff2) format("woff2");font-style:italic}
+  @font-face{font-family:"JetBrains Mono";src:url(/fonts/JetBrainsMono-normal.woff2) format("woff2");font-weight:100 800}
+  html,body{margin:0}
+  body{width:${w}px;height:${h}px;background:#050807;color:#e2efe7;display:flex;align-items:center;justify-content:center;gap:56px;
+    background-image:linear-gradient(#0c1511 1px,transparent 1px),linear-gradient(90deg,#0c1511 1px,transparent 1px);background-size:40px 40px}
+  .eyebrow{font:500 22px "JetBrains Mono",monospace;color:#2bff88;text-transform:uppercase;letter-spacing:.06em}
+  .eyebrow::before{content:"// "}
+  h1{margin:10px 0 14px;font:800 ${h > 400 ? 150 : 124}px/.92 Archivo,sans-serif;font-stretch:72%;text-transform:uppercase;letter-spacing:-.025em}
+  .tag{font:400 ${h > 400 ? 40 : 34}px/1.2 Archivo,sans-serif;color:#7d8f85}
+  .tag i{font:italic 400 1.18em "Instrument Serif",serif;color:#2bff88}
+  .chips{margin-top:30px;font:500 22px "JetBrains Mono",monospace;color:#2bff88;text-transform:uppercase;letter-spacing:.06em}
+</style>
+${logo(h > 400 ? 240 : 190)}
+<div><div class="eyebrow">gpu switchboard</div><h1>AI Switch</h1>
+<div class="tag">Switch ComfyUI and llama.cpp on one <i>GPU</i>.</div>${extra}</div>`;
 
 async function waitForServer() {
   for (let i = 0; i < 60; i++) {
@@ -42,16 +53,27 @@ async function waitForServer() {
     // banner + social preview
     for (const [file, w, h, extra] of [
       ["banner.png", 1280, 320, ""],
-      ["social-preview.png", 1280, 640, `<div style="margin-top:34px;font-size:24px;color:#39ff88">Web UI &nbsp;&middot;&nbsp; REST API &nbsp;&middot;&nbsp; MCP server &nbsp;&middot;&nbsp; Docker</div>`],
+      ["social-preview.png", 1280, 640, `<div class="chips">Web UI &nbsp;&middot;&nbsp; REST API &nbsp;&middot;&nbsp; MCP server &nbsp;&middot;&nbsp; Docker</div>`],
     ]) {
       const page = await browser.newPage({ viewport: { width: w, height: h } });
-      await page.setContent(brand(w, h, extra));
+      await page.goto(BASE + "healthz"); // same origin as the fonts
+      await page.evaluate((html) => { document.open(); document.write(html); document.close(); }, brand(w, h, extra));
+      await page.evaluate(() => document.fonts.ready);
       await page.screenshot({ path: out(file) });
       await page.close();
     }
 
     const shoot = async (ctx, name, opts = {}) => {
       await ctx.mouse.move(1, 1); // no stray hover state
+      if (opts.fullPage) {
+        // the grain layer is position:fixed, so grow the viewport to the page to show it everywhere
+        const { width } = ctx.viewportSize();
+        const height = await ctx.evaluate(() => document.documentElement.scrollHeight);
+        await ctx.setViewportSize({ width, height });
+        await ctx.screenshot({ path: out("screenshots", name) });
+        await ctx.setViewportSize({ width, height: 720 });
+        return;
+      }
       await ctx.screenshot({ path: out("screenshots", name), ...opts });
     };
     const login = async (page) => {
@@ -61,7 +83,7 @@ async function waitForServer() {
       await page.waitForSelector("#containers .card");
     };
 
-    const desktop = await browser.newContext({ viewport: { width: 960, height: 720 }, deviceScaleFactor: 2 });
+    const desktop = await browser.newContext({ viewport: { width: 960, height: 720 }, deviceScaleFactor: 1 });
     const page = await desktop.newPage();
 
     await page.goto(BASE);
@@ -69,25 +91,33 @@ async function waitForServer() {
     await shoot(page, "login.png", { clip: { x: 0, y: 0, width: 960, height: 330 } });
 
     await login(page);
-    await page.waitForSelector("#containers .card:nth-child(1) .pill.ready");
+    await page.waitForSelector("#containers .card:nth-child(1) .badge.ready");
     await shoot(page, "dashboard.png", { fullPage: true });
 
     // mid-switch: the second poll shows llama.cpp starting while ComfyUI is already down
     await page.click("#modes button:has-text('Switch to llama.cpp')");
-    await page.waitForSelector("#containers .card:nth-child(2) .pill.starting", { timeout: 20000 });
+    await page.waitForSelector("#containers .card:nth-child(2) .badge.starting", { timeout: 20000 });
     await shoot(page, "switching.png", { fullPage: true });
 
     await page.waitForSelector("#modes button.active:has-text('llama.cpp')", { timeout: 60000 });
-    await page.waitForSelector("#containers .card:nth-child(2) .pill.ready", { timeout: 30000 });
+    await page.waitForSelector("#containers .card:nth-child(2) .badge.ready", { timeout: 30000 });
     await page.click("#containers .card:nth-child(2) button:has-text('Logs')");
     await page.waitForFunction(() => document.querySelector("#containers .card:nth-child(2) pre.logs:not([hidden])")?.textContent.length > 20);
     await shoot(page, "logs.png", { fullPage: true });
     await desktop.close();
 
-    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true });
+    const lightCtx = await browser.newContext({ viewport: { width: 960, height: 720 }, deviceScaleFactor: 1 });
+    await lightCtx.addInitScript(() => localStorage.setItem("mglsk-theme", "light"));
+    const lightPage = await lightCtx.newPage();
+    await login(lightPage);
+    await lightPage.waitForSelector("#containers .card:nth-child(2) .badge.ready, #containers .card:nth-child(2) .badge.ready");
+    await shoot(lightPage, "light.png", { fullPage: true });
+    await lightCtx.close();
+
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true });
     const mobile = await phone.newPage();
     await login(mobile);
-    await mobile.waitForSelector("#containers .card:nth-child(2) .pill.ready");
+    await mobile.waitForSelector("#containers .card:nth-child(2) .badge.ready");
     await shoot(mobile, "mobile.png", { fullPage: true });
     await phone.close();
     console.log("docs assets written to docs/");

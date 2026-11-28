@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { FONT_FILES, buildApp } from "../src/app.js";
 import { FailureLimiter } from "../src/auth.js";
 import { ServiceManager } from "../src/service.js";
 import { FakeDocker, fakeSystem, testConfig } from "./helpers.js";
@@ -78,11 +78,35 @@ describe("public routes", () => {
     expect(r.headers["content-security-policy"]).toContain("script-src 'self'");
     expect(r.headers["x-content-type-options"]).toBe("nosniff");
     expect(r.body).not.toContain(TOKEN);
-    for (const asset of ["/app.js", "/style.css"]) expect((await app.inject({ url: asset })).statusCode).toBe(200);
+    expect(r.headers["content-security-policy"]).toContain("font-src 'self'");
+    for (const asset of ["/app.js", "/theme.js", "/style.css", "/favicon.svg"]) {
+      expect((await app.inject({ url: asset })).statusCode, asset).toBe(200);
+    }
+  });
+
+  it("serves the bundled fonts as woff2 with long caching, and everything else with no-store", async () => {
+    for (const f of FONT_FILES) {
+      const r = await app.inject({ url: `/fonts/${f}` });
+      expect(r.statusCode, f).toBe(200);
+      expect(r.headers["content-type"]).toBe("font/woff2");
+      expect(r.headers["cache-control"]).toContain("immutable");
+      expect(r.rawPayload.subarray(0, 4).toString("latin1"), f).toBe("wOF2");
+    }
+    expect((await app.inject({ url: "/" })).headers["cache-control"]).toBe("no-store");
+    expect((await app.inject({ url: "/api/status", headers: auth })).headers["cache-control"]).toBe("no-store");
   });
 
   it("does not serve arbitrary files", async () => {
-    for (const url of ["/package.json", "/../package.json", "/config/config.json", "/src/index.ts"]) {
+    for (const url of [
+      "/package.json",
+      "/../package.json",
+      "/config/config.json",
+      "/src/index.ts",
+      "/fonts/Archivo-OFL.txt",
+      "/fonts/../index.html",
+      "/fonts/",
+      "/fonts/nope.woff2",
+    ]) {
       expect((await app.inject({ url })).statusCode, url).toBe(404);
     }
   });
