@@ -104,6 +104,7 @@ export function registerAccountRoutes(app: FastifyInstance, d: AccountRoutesDeps
       stepUpUntil: signedIn?.stepUpUntil ?? 0,
       setupRequired: d.users.count() === 0,
       methods: { password: true, passkey: d.passkeys !== undefined },
+      legacyToken: d.legacyEnabled(),
     };
   });
 
@@ -300,7 +301,7 @@ export function registerAccountRoutes(app: FastifyInstance, d: AccountRoutesDeps
   // ---- administrators ---------------------------------------------------------------------------------------------------
 
   app.get("/api/users", { config: { permission: "users.read" } }, async () => ({
-    users: d.users.list().map((u) => ({ ...publicUser(u), disabled: u.disabled, hasPassword: u.hasPassword, hasTotp: u.hasTotp, lastLoginAt: u.lastLoginAt, createdAt: u.createdAt })),
+    users: d.users.list().map((u) => ({ ...publicUser(u), disabled: u.disabled, hasPassword: u.hasPassword, hasTotp: u.hasTotp, passkeys: d.passkeys?.store.count(u.id) ?? 0, lastLoginAt: u.lastLoginAt, createdAt: u.createdAt })),
     invites: d.invites.listOpen().map((i) => ({ id: i.id, username: i.username, role: i.role, purpose: i.purpose, createdBy: i.createdBy, expiresAt: i.expiresAt })),
     legacyTokenEnabled: d.legacyEnabled(),
   }));

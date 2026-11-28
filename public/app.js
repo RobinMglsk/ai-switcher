@@ -1,14 +1,21 @@
 import { el, meter } from "/ui.js";
 import { createModels } from "/models.js";
+import { createAuth, stepUpDialog } from "/auth.js";
+import { createAccount } from "/account.js";
+import { createAudit, createUsers } from "/admin.js";
 
-const TOKEN_KEY = "ai-switch-token";
+const LEGACY_KEY = "ai-switch-token"; // only used while the server still accepts the shared token
 const $ = (id) => document.getElementById(id);
 const root = document.documentElement;
+const SECTIONS = ["login", "enroll", "consent", "dash", "models", "account", "users", "audit"];
 
-let token = localStorage.getItem(TOKEN_KEY) || "";
+let legacyToken = localStorage.getItem(LEGACY_KEY) || "";
+let session = null; // answer of GET /auth/session
+let mode = "anon"; // anon | session | legacy
 let pollTimer = null;
 let working = false; // a switch/action request is in flight
 let lastStatus = null;
+let readOnly = false; // viewers can look but not touch
 const openLogs = new Set(); // container names whose log panel is open
 const logText = new Map(); // container name -> last fetched log text
 
@@ -32,37 +39,110 @@ matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
 });
 applyTheme(root.dataset.theme || "dark");
 
+// ---- messages ----
+let toastTimer = null;
+function toast(msg, kind = "ok") {
+  const box = $("toast");
+  clearTimeout(toastTimer);
+  box.hidden = !msg;
+  box.dataset.kind = kind;
+  box.replaceChildren(...(msg ? [el("strong", {}, kind === "error" ? "error" : "done"), msg] : []));
+  if (msg && kind !== "error") toastTimer = setTimeout(() => { box.hidden = true; }, 5000);
+}
+
 // ---- api ----
-async function api(path, method = "GET", body) {
-  const headers = { authorization: `Bearer ${token}` };
+async function api(path, method = "GET", body, retried = false) {
+  const headers = {};
+  if (legacyToken) headers.authorization = `Bearer ${legacyToken}`;
   if (body !== undefined) headers["content-type"] = "application/json";
   const res = await fetch(path, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
   if (res.status === 401 || res.status === 429) {
-    showLogin(res.status === 429 ? "too many attempts, wait a minute." : "token rejected.");
+    await showLogin(res.status === 429 ? "too many attempts, wait a minute." : mode === "legacy" ? "token rejected." : "your session ended: sign in again.");
     throw new Error("auth");
   }
   const data = await res.json().catch(() => ({}));
+  if (res.status === 403 && data.error === "step_up_required" && !retried) {
+    await confirmIdentity();
+    return api(path, method, body, true);
+  }
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
 
-function showLogin(error = "") {
-  clearInterval(pollTimer);
-  models.reset();
-  modelsAvailable = false;
-  $("tabs").hidden = true;
-  $("models").hidden = true;
-  $("login").hidden = false;
-  $("dash").hidden = true;
-  $("logout").hidden = true;
-  $("login-error").textContent = error;
+async function confirmIdentity() {
+  const a = await fetch("/api/account").then((r) => r.json());
+  await stepUpDialog({ methods: session.methods, hasPasskey: (a.passkeys ?? []).length > 0, hasPassword: a.passwordLogin === true });
 }
 
-function showDash() {
-  $("login").hidden = true;
-  $("dash").hidden = tab === "models";
-  $("logout").hidden = false;
+const ctx = { api, toast, session: () => session, signedIn: () => boot() };
+const auth = createAuth({ ctx });
+
+// ---- views ----
+function show(...visible) {
+  for (const id of SECTIONS) $(id).hidden = !visible.includes(id);
 }
+
+function stopWork() {
+  clearInterval(pollTimer);
+  models.reset();
+  account.hide();
+  users.hide();
+}
+
+async function showLogin(message = "") {
+  stopWork();
+  $("tabs").hidden = true;
+  $("who").hidden = true;
+  $("logout").hidden = true;
+  mode = "anon";
+  if (!session || message) session = await fetch("/auth/session").then((r) => r.json()).catch(() => ({ methods: { password: true, passkey: false }, setupRequired: false }));
+  show("login");
+  auth.showLogin($("login"), session, {
+    message,
+    onLegacy: (t) => { legacyToken = t; localStorage.setItem(LEGACY_KEY, t); boot(); },
+  });
+}
+
+// ---- tabs ----
+const models = createModels({ api });
+const account = createAccount({ ctx });
+const users = createUsers({ ctx });
+const audit = createAudit({ ctx });
+const TABS = {
+  services: { label: "Services", section: "dash" },
+  models: { label: "Models", section: "models", enter: () => models.show(), leave: () => models.hide() },
+  account: { label: "Account", section: "account", enter: () => account.show(), leave: () => account.hide() },
+  users: { label: "Users", section: "users", enter: () => users.show(), leave: () => users.hide() },
+  audit: { label: "Audit", section: "audit", enter: () => audit.show(), leave: () => audit.hide() },
+};
+let available = ["services"];
+let tab = "services";
+
+function buildTabs() {
+  const nav = $("tabs");
+  nav.hidden = available.length < 2;
+  nav.replaceChildren(...available.map((id) => el("button", { id: `tab-${id}`, class: "tab", role: "tab", type: "button", "aria-selected": String(id === tab), "aria-controls": TABS[id].section, tabindex: id === tab ? "0" : "-1", onclick: () => setTab(id) }, TABS[id].label)));
+}
+
+function setTab(next) {
+  const prev = TABS[tab];
+  tab = available.includes(next) ? next : "services";
+  prev?.leave?.();
+  show(TABS[tab].section);
+  for (const id of available) {
+    const b = $(`tab-${id}`);
+    if (b) { b.setAttribute("aria-selected", String(id === tab)); b.tabIndex = id === tab ? 0 : -1; }
+  }
+  const hash = tab === "services" ? "" : `#${tab}`;
+  if (location.hash !== hash) history.replaceState(null, "", location.pathname + location.search + hash);
+  TABS[tab].enter?.()?.catch?.((e) => { if (e.message !== "auth" && e.message !== "cancelled") toast(e.message, "error"); });
+}
+$("tabs").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+  const next = available[(available.indexOf(tab) + (e.key === "ArrowRight" ? 1 : available.length - 1)) % available.length];
+  setTab(next);
+  $(`tab-${next}`).focus();
+});
 
 function say(msg, kind = "warn") {
   const box = $("message");
@@ -72,34 +152,6 @@ function say(msg, kind = "warn") {
 }
 
 // ---- rendering ----
-const models = createModels({ api });
-let modelsAvailable = false;
-let tab = "services";
-
-function setTab(next) {
-  tab = next === "models" && modelsAvailable ? "models" : "services";
-  const onModels = tab === "models";
-  $("dash").hidden = onModels;
-  $("models").hidden = !onModels;
-  for (const [id, name] of [["tab-services", "services"], ["tab-models", "models"]]) {
-    const btn = $(id);
-    btn.setAttribute("aria-selected", String(tab === name));
-    btn.tabIndex = tab === name ? 0 : -1;
-  }
-  if (location.hash !== (onModels ? "#models" : "") && (onModels || location.hash === "#models")) history.replaceState(null, "", onModels ? "#models" : location.pathname);
-  if (onModels) models.show().catch((e) => { if (e.message !== "auth") say(e.message, "error"); });
-  else models.hide();
-}
-$("tab-services").addEventListener("click", () => setTab("services"));
-$("tab-models").addEventListener("click", () => setTab("models"));
-$("tabs").addEventListener("keydown", (e) => {
-  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-  const order = modelsAvailable ? ["services", "models"] : ["services"];
-  const next = order[(order.indexOf(tab) + (e.key === "ArrowRight" ? 1 : order.length - 1)) % order.length];
-  setTab(next);
-  $(next === "models" ? "tab-models" : "tab-services").focus();
-});
-
 function badgeFor(c) {
   const dot = el("i", { class: "dot" });
   if (c.state !== "running") return el("span", { class: "badge stopped" }, dot, c.state);
@@ -145,7 +197,7 @@ async function toggleLogs(name) {
 
 function render(s) {
   if (!s) return;
-  const disabled = working || s.busy;
+  const disabled = working || s.busy || readOnly;
 
   $("modes").replaceChildren(...s.modes.map((m) =>
     el("button", {
@@ -189,54 +241,96 @@ function render(s) {
   ].filter(Boolean));
 }
 
+
 async function probeModels() {
-  modelsAvailable = await models.available();
-  $("tabs").hidden = !modelsAvailable;
-  $("tab-models").hidden = !modelsAvailable;
-  if (modelsAvailable && location.hash === "#models") setTab("models");
+  if (await models.available() && !available.includes("models")) {
+    available.splice(1, 0, "models");
+    buildTabs();
+  }
 }
 
 let probed = false;
 async function refresh() {
   try {
     lastStatus = await api("/api/status");
-    showDash();
     render(lastStatus);
     if (!probed) {
       probed = true;
       await probeModels();
+      const wanted = location.hash.slice(1);
+      if (wanted && wanted !== tab && available.includes(wanted)) setTab(wanted);
     }
   } catch (e) {
-    if (e.message !== "auth") {
-      say(`cannot reach the server: ${e.message}`, "error");
-    }
+    if (e.message !== "auth" && e.message !== "cancelled") say(`cannot reach the server: ${e.message}`, "error");
   }
 }
 
 function startPolling() {
   clearInterval(pollTimer);
   refresh();
-  pollTimer = setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+  pollTimer = setInterval(() => { if (!document.hidden && tab === "services") refresh(); }, 3000);
 }
 
-$("login-form").addEventListener("submit", (e) => {
-  e.preventDefault();
-  token = $("token").value.trim();
-  localStorage.setItem(TOKEN_KEY, token);
-  $("token").value = "";
-  startPolling();
-});
-
-$("logout").addEventListener("click", () => {
-  localStorage.removeItem(TOKEN_KEY);
-  token = "";
+// ---- boot: who is this, and which page is it ----
+async function boot() {
+  stopWork();
+  mode = "anon";
+  probed = false;
   lastStatus = null;
+  say("");
+  session = await fetch("/auth/session").then((r) => r.json()).catch(() => null);
+  if (!session) { show(); toast("cannot reach the server", "error"); return; }
+
+  const path = location.pathname;
+  const invite = /^\/invite\/([A-Za-z0-9_-]{20,80})$/.exec(path);
+  if (invite) {
+    mode = "anon";
+    $("tabs").hidden = true; $("who").hidden = true; $("logout").hidden = true;
+    show("enroll");
+    await auth.showEnroll($("enroll"), invite[1]);
+    return;
+  }
+
+  if (session.authenticated) mode = "session";
+  else if (legacyToken) {
+    const ok = await fetch("/api/status", { headers: { authorization: `Bearer ${legacyToken}` } }).then((r) => r.ok);
+    if (ok) mode = "legacy";
+    else { legacyToken = ""; localStorage.removeItem(LEGACY_KEY); mode = "anon"; }
+  }
+  if (mode === "anon") { await showLogin(); return; }
+
+  const role = mode === "legacy" ? "admin" : session.user.role;
+  readOnly = role === "viewer";
+  $("who").hidden = false;
+  $("who").textContent = mode === "legacy" ? "shared token" : `${session.user.username} · ${role}`;
+  $("logout").hidden = false;
+
+  if (path === "/oauth/authorize" && mode === "session") {
+    $("tabs").hidden = true;
+    show("consent");
+    await auth.showConsent($("consent"));
+    return;
+  }
+  if (path !== "/") history.replaceState(null, "", "/" + location.hash);
+
+  available = ["services"];
+  if (mode === "session") available.push("account");
+  if (role === "admin") available.push("users", "audit");
+  tab = "services";
+  buildTabs();
+  show("dash");
+  startPolling();
+}
+
+$("logout").addEventListener("click", async () => {
+  if (mode === "session") await fetch("/auth/logout", { method: "POST" }).catch(() => {});
+  localStorage.removeItem(LEGACY_KEY);
+  legacyToken = "";
   openLogs.clear();
   logText.clear();
-  probed = false;
-  tab = "services";
-  say("");
-  showLogin();
+  session = null;
+  history.replaceState(null, "", "/");
+  await boot();
 });
 
-if (token) startPolling(); else showLogin();
+boot();

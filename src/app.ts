@@ -79,6 +79,10 @@ const STATIC: Record<string, { file: string; type: string; cache?: string }> = {
   "/theme.js": { file: "theme.js", type: "text/javascript; charset=utf-8" },
   "/ui.js": { file: "ui.js", type: "text/javascript; charset=utf-8" },
   "/models.js": { file: "models.js", type: "text/javascript; charset=utf-8" },
+  "/auth.js": { file: "auth.js", type: "text/javascript; charset=utf-8" },
+  "/account.js": { file: "account.js", type: "text/javascript; charset=utf-8" },
+  "/admin.js": { file: "admin.js", type: "text/javascript; charset=utf-8" },
+  "/webauthn.js": { file: "webauthn.js", type: "text/javascript; charset=utf-8" },
   "/style.css": { file: "style.css", type: "text/css; charset=utf-8" },
   "/favicon.svg": { file: "favicon.svg", type: "image/svg+xml", cache: LONG_CACHE },
   ...Object.fromEntries(

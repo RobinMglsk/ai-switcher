@@ -1,12 +1,15 @@
 // Demo server with simulated containers: no Docker needed. Used to take the README screenshots
 // (scripts/screenshots.cjs) and handy for trying the UI. Run: AI_SWITCH_TOKEN=demo-token-0123456789 pnpm demo
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, openSync, closeSync, ftruncateSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { buildApp } from "../src/app.js";
+import { buildApp, type AccountsSetup } from "../src/app.js";
+import { AuditLog } from "../src/auth/audit.js";
+import { AuthDb } from "../src/auth/db.js";
+import { InviteStore } from "../src/auth/invites.js";
 import { parseConfig, type ModelsConfig } from "../src/config.js";
 import { ModelService } from "../src/models/service.js";
 import { ModelStore } from "../src/models/store.js";
@@ -232,7 +235,19 @@ const models = new ModelService({
 });
 
 const token = process.env.AI_SWITCH_TOKEN ?? "demo-token-0123456789";
-const app = buildApp({ manager, models, token, publicDir: "public", logger: false });
 const port = Number(process.env.PORT ?? 8799);
+
+// DEMO_AUTH=1 turns on accounts (in memory) and prints a one-hour link that creates the first administrator.
+let audit: AuditLog | undefined;
+let accounts: AccountsSetup | undefined;
+if (process.env.DEMO_AUTH === "1") {
+  const origin = `http://localhost:${port}`; // localhost is the one plain-http origin browsers allow passkeys on
+  const db = AuthDb.open(":memory:");
+  audit = new AuditLog(db);
+  accounts = { db, masterKey: randomBytes(32), origin, issuer: "AI Switch demo", passkeys: { rpId: "localhost", rpName: "AI Switch demo", origin }, scrypt: { N: 2 ** 10, r: 8, p: 1 }, ...(process.env.DEMO_STEPUP_MS ? { session: { stepUpMs: Number(process.env.DEMO_STEPUP_MS) } } : {}) };
+  const invite = new InviteStore(db).create({ purpose: "setup", username: null, role: "admin", createdBy: "demo", ttlMs: 3600_000 });
+  console.log(`setup link: ${origin}/invite/${invite.token}`);
+}
+const app = buildApp({ manager, models, token, publicDir: "public", logger: false, audit, accounts });
 await app.listen({ port, host: "127.0.0.1" });
 console.log(`demo server on http://127.0.0.1:${port}  token: ${token}`);
