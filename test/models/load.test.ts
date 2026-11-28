@@ -138,6 +138,14 @@ describe("load a preset", () => {
     expect((await load("qwen")).statusCode).toBe(200); // the guard is released
   });
 
+  it("does not start a benchmark while a preset is loading", async () => {
+    docker.states.set("llama", "running");
+    docker.delayMs = 40;
+    const [l, b] = await Promise.all([load("qwen"), (async () => { await new Promise((r) => setTimeout(r, 10)); return app.inject({ method: "POST", url: "/api/models/presets/qwen/bench", headers: auth }); })()]);
+    expect(l.statusCode).toBe(200);
+    expect(b.statusCode).toBe(409);
+  });
+
   it("reports nothing loaded when llama is not running", async () => {
     docker.states.set("llama", "exited");
     expect((await app.inject({ url: "/api/models/loaded", headers: auth })).json()).toEqual({ reachable: false, router: false, loaded: [] });

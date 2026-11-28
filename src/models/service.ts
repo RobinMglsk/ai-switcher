@@ -154,6 +154,7 @@ export class ModelService {
   }
 
   async startBench(name: string): Promise<BenchJob> {
+    if (this.loading) throw new AppError(`"${this.loading}" is being loaded: wait for it before benchmarking`, 409);
     return this.requireBench().start(name);
   }
 
