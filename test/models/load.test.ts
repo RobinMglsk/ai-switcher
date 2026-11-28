@@ -15,6 +15,7 @@ const auth = { authorization: `Bearer ${TOKEN}` };
 
 let llama: http.Server;
 let base: string;
+let delayedLoad = false;
 let flavour: "router" | "single" | "no-load-endpoint" | "load-fails";
 let inMemory: string[] = [];
 let requests: string[] = [];
@@ -39,7 +40,9 @@ beforeAll(async () => {
       if (url.pathname === "/models/load") {
         if (flavour === "no-load-endpoint") return json(404, {});
         if (flavour === "load-fails") return json(500, { error: { message: "out of memory" } });
-        inMemory.push(JSON.parse(body).model);
+        const m = JSON.parse(body).model;
+        if (delayedLoad) setTimeout(() => inMemory.push(m), 30);
+        else inMemory.push(m);
         return json(200, { success: true });
       }
       json(404, {});
@@ -53,6 +56,7 @@ afterAll(() => new Promise((r) => llama.close(r)));
 beforeEach(() => {
   flavour = "router";
   inMemory = [];
+  delayedLoad = false;
   requests = [];
   const dir = mkdtempSync(join(tmpdir(), "aisw-load-"));
   mkdirSync(join(dir, "llama/qwen"), { recursive: true });
@@ -67,7 +71,7 @@ beforeEach(() => {
     presets: { file: ini, service: "llama", store: "llama", containerPrefix: "/models", backupDir: join(dir, "data/backups"), keepBackups: 5 },
     download: { hosts: ["127.0.0.1"], minFreeGiB: 0, tokenEnv: "HF_TOKEN" },
   } as ModelsConfig;
-  app = buildApp({ manager, models: new ModelService({ config, manager, env: {} }), token: TOKEN, publicDir: "public" });
+  app = buildApp({ manager, models: new ModelService({ config, manager, env: {}, sleep: (ms) => new Promise((r) => setTimeout(r, ms / 100)) }), token: TOKEN, publicDir: "public" });
 });
 
 const load = (name: string, q = "") => app.inject({ method: "POST", url: `/api/models/presets/${name}/load${q}`, headers: auth });
@@ -118,6 +122,20 @@ describe("load a preset", () => {
     const r = await load("qwen");
     expect(r.statusCode).toBe(502);
     expect(r.json().error).toMatch(/out of memory/);
+  });
+
+  it("waits for a router that loads in the background", async () => {
+    docker.states.set("llama", "running");
+    delayedLoad = true;
+    expect((await load("qwen")).json().loaded).toHaveLength(1);
+  });
+
+  it("allows one load at a time and not during a benchmark", async () => {
+    docker.states.set("llama", "running");
+    docker.delayMs = 40;
+    const [a, b] = await Promise.all([load("qwen"), load("qwen")]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([200, 409]);
+    expect((await load("qwen")).statusCode).toBe(200); // the guard is released
   });
 
   it("reports nothing loaded when llama is not running", async () => {

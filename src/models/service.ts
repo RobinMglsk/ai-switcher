@@ -25,6 +25,7 @@ export interface Overview {
 }
 
 const READY_MS = 5 * 60_000;
+const LOAD_POLLS = 60;
 
 export interface LoadResult extends LoadedState {
   preset: string;
@@ -45,6 +46,8 @@ export interface ModelServiceOptions {
   fetchFn?: typeof fetch;
   stallMs?: number;
   benchTimeoutMs?: number;
+  /** Tests only: replaces the one-second wait between checks */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export class ModelService {
@@ -53,6 +56,7 @@ export class ModelService {
   readonly presets: PresetService | undefined;
   readonly bench: BenchService | undefined;
   private readonly env: NodeJS.ProcessEnv;
+  private loading: string | null = null;
 
   constructor(private readonly opts: ModelServiceOptions) {
     const { config } = opts;
@@ -191,6 +195,17 @@ export class ModelService {
    * file), otherwise restarts it, waits until it answers, loads the preset and reports what is loaded.
    */
   async loadPreset(name: string, opts: { restart?: boolean } = {}): Promise<LoadResult> {
+    if (this.loading) throw new AppError(`already loading "${this.loading}", wait for it to finish`, 409);
+    if ((await this.bench?.state())?.job?.status === "running") throw new AppError("a benchmark is running: loading now would restart llama.cpp under it", 409);
+    this.loading = name;
+    try {
+      return await this.doLoad(name, opts);
+    } finally {
+      this.loading = null;
+    }
+  }
+
+  private async doLoad(name: string, opts: { restart?: boolean }): Promise<LoadResult> {
     const presets = this.requirePresets();
     const service = presets.cfg.service;
     const view = (await presets.state()).presets.find((p) => p.name === name);
@@ -209,8 +224,7 @@ export class ModelService {
     } else {
       const mode = manager.modeStarting(service);
       if (!mode) throw new AppError(`no mode starts "${service}", start it by hand`, 409);
-      await manager.switchMode(mode, { waitReadyMs: READY_MS });
-      ready = await manager.waitUntilReady(service, 1000);
+      ready = (await manager.switchMode(mode, { waitReadyMs: READY_MS })).timedOut !== true;
       action = "switched";
     }
     if (!ready) throw new AppError(`${service} did not become ready within ${READY_MS / 1000} s, check its logs`, 504);
@@ -223,7 +237,12 @@ export class ModelService {
         throw new AppError(e instanceof Error ? e.message : String(e), 502);
       }
     }
-    const state = await this.loaded();
+    // the router may answer before the model is in memory: give it a moment to show up
+    let state = await this.loaded();
+    for (let i = 0; requested && state.router && !state.loaded.some((m) => m.id === name) && i < LOAD_POLLS; i++) {
+      await (this.opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(1000);
+      state = await this.loaded();
+    }
     const settings = await presets.settingsOf(name);
     return { preset: name, action, requested, ...state, wanted: { model: settings.model ?? null, ctx: Number(settings.c) > 0 ? Number(settings.c) : null } };
   }
