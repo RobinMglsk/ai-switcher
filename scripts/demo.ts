@@ -1,7 +1,15 @@
 // Demo server with simulated containers: no Docker needed. Used to take the README screenshots
 // (scripts/screenshots.cjs) and handy for trying the UI. Run: AI_SWITCH_TOKEN=demo-token-0123456789 pnpm demo
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, openSync, closeSync, ftruncateSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { buildApp } from "../src/app.js";
-import { parseConfig } from "../src/config.js";
+import { parseConfig, type ModelsConfig } from "../src/config.js";
+import { ModelService } from "../src/models/service.js";
+import { ModelStore } from "../src/models/store.js";
 import type { ContainerInfo, ContainerState, DockerClient } from "../src/docker.js";
 import { DockerError } from "../src/docker.js";
 import { ServiceManager } from "../src/service.js";
@@ -125,8 +133,106 @@ class SimSystem implements SystemReader {
 const manager = new ServiceManager(config, docker, new SimSystem(), {
   probe: async (url) => ready(url.includes(":8188") ? "comfy" : "llama"),
 });
+
+// ---- simulated models: sparse files with real-looking sizes, a sample models.ini and a throttled fake Hugging Face ----
+const dataDir = mkdtempSync(join(tmpdir(), "ai-switch-demo-"));
+const cleanup = () => rmSync(dataDir, { recursive: true, force: true });
+process.on("exit", cleanup);
+for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => process.exit(0));
+
+const sparse = (rel: string, gib: number) => {
+  const abs = join(dataDir, rel);
+  mkdirSync(dirname(abs), { recursive: true });
+  const fd = openSync(abs, "w");
+  ftruncateSync(fd, Math.round(gib * GIB));
+  closeSync(fd);
+};
+const FILES: [string, number][] = [
+  ["llama/gpt-oss-20b/gpt-oss-20b-MXFP4.gguf", 12.1],
+  ["llama/gpt-oss-120b/gpt-oss-120b-MXFP4.gguf", 62.3],
+  ["llama/qwen3.8-27b/Qwen3.8-27B-Q8_0.gguf", 28.6],
+  ["llama/qwen3.8-27b/mmproj-model-bf16.gguf", 1.1],
+  ["comfy/diffusion_models/z_image_turbo_bf16.safetensors", 12.3],
+  ["comfy/diffusion_models/acestep_v1.5_turbo.safetensors", 4.8],
+  ["comfy/text_encoders/qwen_3_4b.safetensors", 8.0],
+  ["comfy/vae/ae.safetensors", 0.33],
+  ["comfy/unet/qwen-image-edit-2511-Q6_K.gguf", 17.9],
+];
+for (const [rel, gib] of FILES) sparse(rel, gib);
+writeFileSync(join(dataDir, "llama/qwen3.8-27b/Qwen3.8-27B-Q8_0.gguf.part"), "");
+const presetFile = join(dataDir, "models.ini");
+writeFileSync(presetFile, `[*]
+n-gpu-layers = 999
+flash-attn = on
+jinja = true
+
+[gpt-oss-20b]
+model = /models/gpt-oss-20b/gpt-oss-20b-MXFP4.gguf
+c = 131072
+load-on-startup = false
+
+[qwen3.8-27b]
+model = /models/qwen3.8-27b/Qwen3.8-27B-Q8_0.gguf
+mmproj = /models/qwen3.8-27b/mmproj-model-bf16.gguf
+c = 65536
+load-on-startup = false
+
+; Fix the filename once the download finishes
+[gpt-oss-120b]
+model = /models/gpt-oss-120b/gpt-oss-120b-mxfp4-00001-of-00003.gguf
+c = 131072
+load-on-startup = false
+`);
+
+// The demo pretends the disk has plenty of room
+ModelStore.prototype.space = async () => ({ freeBytes: 1.4 * 1024 ** 4, totalBytes: 1.8 * 1024 ** 4 });
+
+const FAKE_SIZE = 600 * 1024 ** 2;
+const CHUNK = Buffer.alloc(1024 ** 2, 0x5a);
+const FAKE_SHA = (() => {
+  const h = createHash("sha256");
+  for (let i = 0; i < FAKE_SIZE / CHUNK.length; i++) h.update(CHUNK);
+  return h.digest("hex");
+})();
+const speed = Number(process.env.DEMO_DL_MBPS ?? 30);
+const fakeHf = http.createServer((req, res) => {
+  if (req.url?.includes("/resolve/")) return void res.writeHead(302, { location: `/cdn/${req.url.includes("fast") ? "fast" : "slow"}`, "x-linked-etag": `"${FAKE_SHA}"` }).end();
+  res.writeHead(200, { "content-length": String(FAKE_SIZE) });
+  let sent = 0;
+  // a file name containing "fast" downloads quickly, handy for trying a complete download
+  const rate = req.url?.includes("fast") ? 400 : speed;
+  const timer = setInterval(() => {
+    if (res.destroyed) return clearInterval(timer);
+    res.write(CHUNK);
+    sent += CHUNK.length;
+    if (sent >= FAKE_SIZE) { clearInterval(timer); res.end(); }
+  }, 1000 / rate);
+  res.on("close", () => clearInterval(timer));
+});
+await new Promise<void>((r) => fakeHf.listen(0, "127.0.0.1", r));
+
+const modelsConfig = {
+  stores: [
+    { id: "llama", label: "llama.cpp", dir: join(dataDir, "llama"), extensions: [".gguf"], service: "llama" },
+    {
+      id: "comfy", label: "ComfyUI", dir: join(dataDir, "comfy"), service: "comfy",
+      extensions: [".safetensors", ".gguf", ".ckpt", ".pt", ".pth", ".bin"],
+      folders: ["checkpoints", "diffusion_models", "unet", "text_encoders", "vae", "loras", "controlnet", "upscale_models"],
+    },
+  ],
+  presets: { file: presetFile, service: "llama", store: "llama", containerPrefix: "/models", backupDir: join(dataDir, "backups"), keepBackups: 10 },
+  download: { hosts: ["127.0.0.1"], minFreeGiB: 0, tokenEnv: "HF_TOKEN" },
+} as ModelsConfig;
+const models = new ModelService({
+  config: modelsConfig,
+  manager,
+  env: { HF_TOKEN: "demo" },
+  baseUrl: `http://127.0.0.1:${(fakeHf.address() as AddressInfo).port}`,
+  allowInsecure: true,
+});
+
 const token = process.env.AI_SWITCH_TOKEN ?? "demo-token-0123456789";
-const app = buildApp({ manager, token, publicDir: "public", logger: false });
+const app = buildApp({ manager, models, token, publicDir: "public", logger: false });
 const port = Number(process.env.PORT ?? 8799);
 await app.listen({ port, host: "127.0.0.1" });
 console.log(`demo server on http://127.0.0.1:${port}  token: ${token}`);
