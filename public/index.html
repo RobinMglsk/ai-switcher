@@ -29,30 +29,18 @@
     </div>
     <div class="topbar-actions">
       <button id="theme" class="btn btn-ghost" type="button" title="Theme: dark, light or follow the system">Dark</button>
+      <span id="who" class="who" hidden></span>
       <button id="logout" class="btn btn-ghost" type="button" hidden>Sign out</button>
     </div>
   </header>
 
   <main id="main">
-    <section id="login" class="term" hidden>
-      <div class="term-bar">auth</div>
-      <div class="term-body">
-        <p class="prompt"><span>$</span> ai-switch login</p>
-        <form id="login-form">
-          <label class="label" for="token">bearer token</label>
-          <div class="row">
-            <input id="token" type="password" autocomplete="current-password" placeholder="paste token" required>
-            <button class="btn btn-primary" type="submit">Connect</button>
-          </div>
-        </form>
-        <p id="login-error" class="error" role="alert"></p>
-      </div>
-    </section>
+    <div id="toast" class="alert" role="status" hidden></div>
+    <section id="login" aria-label="Sign in" hidden></section>
+    <section id="enroll" aria-label="Create your account" hidden></section>
+    <section id="consent" aria-label="Approve an app" hidden></section>
 
-    <nav id="tabs" class="tabs" role="tablist" aria-label="Sections" hidden>
-      <button id="tab-services" class="tab" role="tab" type="button" aria-selected="true" aria-controls="dash">Services</button>
-      <button id="tab-models" class="tab" role="tab" type="button" aria-selected="false" aria-controls="models" tabindex="-1" hidden>Models</button>
-    </nav>
+    <nav id="tabs" class="tabs" role="tablist" aria-label="Sections" hidden></nav>
 
     <section id="dash" role="tabpanel" aria-labelledby="tab-services" hidden>
       <div id="message" class="alert" role="status" hidden></div>
@@ -96,6 +84,10 @@
         </datalist>
       </div>
     </section>
+
+    <section id="account" role="tabpanel" aria-labelledby="tab-account" hidden></section>
+    <section id="users" role="tabpanel" aria-labelledby="tab-users" hidden></section>
+    <section id="audit" role="tabpanel" aria-labelledby="tab-audit" hidden></section>
   </main>
 
   <script src="/app.js" type="module"></script>

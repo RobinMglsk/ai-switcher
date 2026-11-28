@@ -1,3 +1,4 @@
+import { qrSvg } from "/qr.js";
 // Small DOM helpers shared by app.js and models.js. Everything is built with createElement/textContent, never innerHTML.
 export const GIB = 1024 ** 3;
 export const MIB = 1024 ** 2;
@@ -58,4 +59,39 @@ export function confirmButton({ label, confirmLabel = "Confirm", className = "bt
     }, 4000);
   });
   return btn;
+}
+
+export const fmtTime = (ms) => (ms ? new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "never");
+
+export function fmtAgo(ms) {
+  if (!ms) return "never";
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
+}
+
+/** A labelled input row. Returns { row, input }. */
+export function field(label, props = {}) {
+  const id = props.id ?? `f-${Math.random().toString(36).slice(2, 9)}`;
+  const input = props.tag === "select" ? el("select", { id, ...props.attrs }) : el("input", { id, ...props });
+  return { row: el("div", { class: "field" }, el("label", { class: "label", for: id }, label), input), input };
+}
+
+/** Shows a secret exactly once, with a copy button. */
+export function secretBox(text, { label = "copy" } = {}) {
+  const copy = el("button", { type: "button", class: "btn", onclick: async () => {
+    try { await navigator.clipboard.writeText(text); copy.textContent = "copied"; } catch { copy.textContent = "select and copy"; }
+  } }, label);
+  const pre = el("pre", { class: "secret", tabindex: "0" });
+  pre.textContent = text;
+  return el("div", { class: "secret-box" }, pre, copy);
+}
+
+/** The authenticator setup link as a QR code (drawn locally, nothing leaves the page); empty if it cannot be encoded. */
+export function qrBox(text) {
+  try {
+    return el("div", { class: "qr-box" }, qrSvg(text, { scale: 5, label: "QR code with the authenticator setup key" }), el("p", { class: "note" }, "Scan with an authenticator app, or copy the key."));
+  } catch { return null; }
 }

@@ -1,20 +1,67 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import type { Permission } from "./auth/permissions.js";
+import { can, needsStepUp, stepUpSatisfied, type Principal } from "./auth/principal.js";
+import type { AuditDescriptor } from "./auth/service.js";
 import type { ModelService } from "./models/service.js";
 import { AppError, type ServiceManager, type Status } from "./service.js";
+
+export interface McpContext {
+  principal: Principal;
+  /** Records an audited action or a denial. Optional: without it nothing is recorded */
+  audit?: (event: AuditDescriptor & { outcome: "allowed" | "denied" | "error" }) => void;
+  now?: () => number;
+  /** Filled with the tools this caller may not see (name to the permission it lacks), so a call to one can be audited */
+  hidden?: Map<string, Permission>;
+}
+
+type Define = <S extends z.ZodRawShape>(
+  name: string,
+  config: { description: string; inputSchema: S; annotations?: ToolAnnotations },
+  permission: Permission,
+  handler: (args: z.infer<z.ZodObject<S>>) => Promise<unknown>,
+  audit?: (args: z.infer<z.ZodObject<S>>) => AuditDescriptor,
+) => void;
+
+/**
+ * Registers a tool only if the caller may use it (so a client sees what it can do), and checks again at call time:
+ * the effective permissions are evaluated per request, so a role downgrade applies at once.
+ */
+function makeDefine(server: McpServer, ctx: McpContext): Define {
+  const now = ctx.now ?? Date.now;
+  return (name, config, permission, handler, audit) => {
+    if (!can(ctx.principal, permission)) {
+      ctx.hidden?.set(name, permission);
+      return;
+    }
+    const callback = async (args: never) => {
+      if (!can(ctx.principal, permission)) {
+        ctx.audit?.({ action: "access.denied", target: `mcp:${name}`, outcome: "denied", detail: { permission } });
+        return { ...text(`permission denied: ${name} needs ${permission}`), isError: true };
+      }
+      if (needsStepUp(permission) && !stepUpSatisfied(ctx.principal, now())) {
+        return { ...text("step-up required: this action needs a freshly confirmed grant"), isError: true };
+      }
+      try {
+        const out = await handler(args as z.infer<z.ZodObject<typeof config.inputSchema>>);
+        if (audit) ctx.audit?.({ ...audit(args as never), outcome: "allowed" });
+        return text(out);
+      } catch (e) {
+        if (e instanceof AppError) {
+          if (audit) ctx.audit?.({ ...audit(args as never), outcome: "error", detail: { error: e.message } });
+          return { ...text(e.message), isError: true };
+        }
+        throw e;
+      }
+    };
+    (server.registerTool as unknown as (n: string, c: unknown, cb: unknown) => void).call(server, name, config, callback);
+  };
+}
 
 const text = (value: unknown) => ({
   content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
 });
-
-async function guarded<T>(fn: () => Promise<T>) {
-  try {
-    return text(await fn());
-  } catch (e) {
-    if (e instanceof AppError) return { ...text(e.message), isError: true };
-    throw e;
-  }
-}
 
 const gib = (n: number | null) => (n === null ? null : Math.round((n / 1024 ** 3) * 10) / 10);
 
@@ -42,22 +89,24 @@ export function summarize(s: Status) {
 }
 
 /** A fresh McpServer per request (stateless transport). */
-export function createMcpServer(manager: ServiceManager, models?: ModelService): McpServer {
+export function createMcpServer(manager: ServiceManager, models: ModelService | undefined, ctx: McpContext): McpServer {
   const server = new McpServer({ name: "ai-switch", version: "0.1.0" });
+  const define = makeDefine(server, ctx);
   const modes = manager.modeIds as [string, ...string[]];
   const containers = manager.containerNames as [string, ...string[]];
 
-  server.registerTool(
+  define(
     "get_status",
     {
-      description:
-        "Show which GPU services (ComfyUI, llama.cpp) are running and ready, the active mode, and RAM/GPU memory use.",
+      description: "Show which GPU services (ComfyUI, llama.cpp) are running and ready, the active mode, and RAM/GPU memory use.",
+      inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    () => guarded(async () => summarize(await manager.status())),
+    "status.read",
+    async () => summarize(await manager.status()),
   );
 
-  server.registerTool(
+  define(
     "switch_mode",
     {
       description:
@@ -69,26 +118,29 @@ export function createMcpServer(manager: ServiceManager, models?: ModelService):
       },
       annotations: { destructiveHint: true, idempotentHint: true },
     },
-    ({ mode, wait_until_ready }) =>
-      guarded(async () => {
-        const r = await manager.switchMode(mode, { waitReadyMs: wait_until_ready ? 180_000 : 0 });
-        return { switched: r.switched, timed_out: r.timedOut ?? false, ...summarize(r) };
-      }),
+    "services.control",
+    async ({ mode, wait_until_ready }) => {
+      const r = await manager.switchMode(mode, { waitReadyMs: wait_until_ready ? 180_000 : 0 });
+      return { switched: r.switched, timed_out: r.timedOut ?? false, ...summarize(r) };
+    },
+    ({ mode }) => ({ action: "mode.switch", target: mode, detail: { via: "mcp" } }),
   );
 
   for (const action of ["start", "stop", "restart"] as const) {
-    server.registerTool(
+    define(
       `${action}_container`,
       {
         description: `${action[0]!.toUpperCase()}${action.slice(1)} one managed container. Prefer switch_mode when changing between services.`,
         inputSchema: { name: z.enum(containers).describe("Container name") },
         annotations: { destructiveHint: action !== "start" },
       },
-      ({ name }) => guarded(async () => manager.containerAction(name, action)),
+      "services.control",
+      async ({ name }) => manager.containerAction(name, action),
+      ({ name }) => ({ action: `container.${action}`, target: name, detail: { via: "mcp" } }),
     );
   }
 
-  server.registerTool(
+  define(
     "get_logs",
     {
       description: "Read the last log lines of a managed container (max 500).",
@@ -98,43 +150,47 @@ export function createMcpServer(manager: ServiceManager, models?: ModelService):
       },
       annotations: { readOnlyHint: true },
     },
-    ({ name, tail }) => guarded(() => manager.logs(name, tail)),
+    "logs.read",
+    async ({ name, tail }) => manager.logs(name, tail),
+    ({ name }) => ({ action: "logs.read", target: name, detail: { via: "mcp" } }),
   );
 
-  if (models) registerModelTools(server, models);
+  if (models) registerModelTools(define, models);
   return server;
 }
 
-function registerModelTools(server: McpServer, models: ModelService): void {
+function registerModelTools(define: Define, models: ModelService): void {
   const stores = [...models.stores.keys()] as [string, ...string[]];
   const entries = z.record(z.string(), z.string()).describe('preset keys and values, e.g. {"model": "/models/x/y.gguf", "c": "32768"}');
+  const keysOf = (e: Record<string, string>) => Object.keys(e).sort();
 
-  server.registerTool(
+  define(
     "list_models",
     {
       description: "List installed model files in every store (llama.cpp GGUF and ComfyUI), free disk space, running downloads and whether presets are editable.",
+      inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    () =>
-      guarded(async () => {
-        const o = await models.overview();
-        return {
-          stores: o.stores.map((s) => ({
-            id: s.id,
-            label: s.label,
-            free_gib: gib(s.freeBytes),
-            total_gib: gib(s.totalBytes),
-            folders: s.folders,
-            files: s.files.map((f) => ({ path: f.path, size_gib: gib(f.sizeBytes), partial: f.partial, used_by_presets: f.usedBy })),
-          })),
-          downloads: o.downloads,
-          presets: o.presets,
-          has_hf_token: o.hasToken,
-        };
-      }),
+    "models.read",
+    async () => {
+      const o = await models.overview();
+      return {
+        stores: o.stores.map((s) => ({
+          id: s.id,
+          label: s.label,
+          free_gib: gib(s.freeBytes),
+          total_gib: gib(s.totalBytes),
+          folders: s.folders,
+          files: s.files.map((f) => ({ path: f.path, size_gib: gib(f.sizeBytes), partial: f.partial, used_by_presets: f.usedBy })),
+        })),
+        downloads: o.downloads,
+        presets: o.presets,
+        has_hf_token: o.hasToken,
+      };
+    },
   );
 
-  server.registerTool(
+  define(
     "download_model",
     {
       description:
@@ -148,72 +204,89 @@ function registerModelTools(server: McpServer, models: ModelService): void {
         revision: z.string().optional().describe("Branch, tag or commit, default main"),
       },
     },
-    (args) => guarded(() => models.startDownload(args)),
+    "models.download",
+    async (args) => models.startDownload(args),
+    ({ store, repo, file }) => ({ action: "download.start", target: `${store}:${repo}/${file}`, detail: { via: "mcp" } }),
   );
 
-  server.registerTool(
+  define(
     "get_downloads",
-    { description: "Show model downloads with progress, speed and errors.", annotations: { readOnlyHint: true } },
-    () => guarded(async () => models.downloads.list()),
+    { description: "Show model downloads with progress, speed and errors.", inputSchema: {}, annotations: { readOnlyHint: true } },
+    "models.read",
+    async () => models.downloads.list(),
   );
 
-  server.registerTool(
+  define(
     "cancel_download",
     {
       description: "Cancel a queued or running download (the partial file is kept so it can resume), or remove a finished one from the list.",
       inputSchema: { id: z.string(), discard_partial: z.boolean().default(false) },
       annotations: { destructiveHint: true },
     },
-    ({ id, discard_partial }) =>
-      guarded(async () => {
-        const job = models.downloads.get(id);
-        if (!job) throw new AppError(`unknown download "${id}"`, 404);
-        if (job.status === "queued" || job.status === "downloading") return models.downloads.cancel(id, { discard: discard_partial });
-        models.downloads.dismiss(id);
-        return job;
-      }),
+    "models.download",
+    async ({ id, discard_partial }) => {
+      const job = models.downloads.get(id);
+      if (!job) throw new AppError(`unknown download "${id}"`, 404);
+      if (job.status === "queued" || job.status === "downloading") return models.downloads.cancel(id, { discard: discard_partial });
+      models.downloads.dismiss(id);
+      return job;
+    },
+    ({ id }) => ({ action: "download.cancel", target: id, detail: { via: "mcp" } }),
   );
 
-  server.registerTool(
+  define(
     "delete_model",
     {
       description: "Permanently delete a model file (or unfinished download). Refuses when a llama.cpp preset still uses it unless force is true.",
       inputSchema: { store: z.enum(stores), path: z.string().describe("Path relative to the store, as returned by list_models"), force: z.boolean().default(false) },
       annotations: { destructiveHint: true },
     },
-    ({ store, path, force }) => guarded(async () => ({ deleted: await models.deleteFile(store, path, { force }) })),
+    "models.delete",
+    async ({ store, path, force }) => ({ deleted: await models.deleteFile(store, path, { force }) }),
+    ({ store, path, force }) => ({ action: "model.delete", target: `${store}:${path}`, detail: { force, via: "mcp" } }),
   );
 
   if (!models.presets) return;
 
-  server.registerTool(
+  define(
     "get_presets",
-    { description: "Read the llama.cpp presets (models.ini): defaults, each preset, problems such as a missing model file, and the model paths available.", annotations: { readOnlyHint: true } },
-    () => guarded(() => models.presetState()),
+    {
+      description: "Read the llama.cpp presets (models.ini): defaults, each preset, problems such as a missing model file, and the model paths available.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    "presets.read",
+    async () => models.presetState(),
   );
 
-  server.registerTool(
+  define(
     "save_preset",
     {
       description: "Replace the keys of an existing llama.cpp preset (name * edits the defaults). Keys not listed are removed. A backup is kept. restart=true restarts llama.cpp (only if it runs) so the change applies.",
       inputSchema: { name: z.string(), entries, restart: z.boolean().default(false) },
       annotations: { destructiveHint: true },
     },
-    ({ name, entries: e, restart }) => guarded(() => models.savePreset(name, e, { restart })),
+    "presets.write",
+    async ({ name, entries: e, restart }) => models.savePreset(name, e, { restart }),
+    ({ name, entries: e, restart }) => ({ action: "preset.save", target: name, detail: { keys: keysOf(e), restart, via: "mcp" } }),
   );
 
-  server.registerTool(
+  define(
     "create_preset",
     {
       description: "Add a llama.cpp preset. The model path must be a file under the llama container's models folder (see get_presets modelPaths).",
       inputSchema: { name: z.string(), entries, restart: z.boolean().default(false) },
     },
-    ({ name, entries: e, restart }) => guarded(() => models.createPreset(name, e, { restart })),
+    "presets.write",
+    async ({ name, entries: e, restart }) => models.createPreset(name, e, { restart }),
+    ({ name, entries: e, restart }) => ({ action: "preset.create", target: name, detail: { keys: keysOf(e), restart, via: "mcp" } }),
   );
 
-  server.registerTool(
+  define(
     "remove_preset",
     { description: "Remove a llama.cpp preset (the model file is not deleted).", inputSchema: { name: z.string(), restart: z.boolean().default(false) }, annotations: { destructiveHint: true } },
-    ({ name, restart }) => guarded(() => models.removePreset(name, { restart })),
+    "presets.write",
+    async ({ name, restart }) => models.removePreset(name, { restart }),
+    ({ name, restart }) => ({ action: "preset.remove", target: name, detail: { restart, via: "mcp" } }),
   );
 }

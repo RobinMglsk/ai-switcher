@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 
@@ -57,11 +58,63 @@ const modelsSchema = z.object({
     .default({ hosts: ["huggingface.co", "hf.co"], minFreeGiB: 20, tokenEnv: "HF_TOKEN" }),
 });
 
+const authSchema = z.object({
+  /** Where the accounts database and the master key live (a persistent volume) */
+  dataDir: absolute.default("/data"),
+  /** The public origin people use, for example https://ai-switch.home.arpa:8765. Used for enrollment links, the cross-site check and Secure cookies */
+  origin: z
+    .string()
+    .url()
+    .transform((o) => new URL(o).origin)
+    .refine((o) => o.startsWith("https://") || o.startsWith("http://"), "must be an http(s) origin")
+    .optional(),
+  /** Shown in authenticator apps next to the account name */
+  issuer: z.string().min(1).max(40).default("AI Switch"),
+  /** Passkeys need an origin with a host name (not an IP address) and https, or localhost. Set false to use only password and code */
+  passkeys: z.boolean().default(true),
+  /** The host name passkeys are bound to. Defaults to the host of the origin; changing it later invalidates every passkey */
+  rpId: z.string().min(1).max(253).optional(),
+  session: z
+    .object({
+      idleMinutes: z.number().int().min(5).max(24 * 60).default(8 * 60),
+      absoluteDays: z.number().int().min(1).max(90).default(7),
+      stepUpMinutes: z.number().int().min(1).max(60).default(10),
+    })
+    .default({ idleMinutes: 8 * 60, absoluteDays: 7, stepUpMinutes: 10 }),
+  lockout: z
+    .object({
+      maxFailures: z.number().int().min(3).max(20).default(5),
+      baseSeconds: z.number().int().min(5).max(3600).default(30),
+      maxMinutes: z.number().int().min(1).max(24 * 60).default(15),
+    })
+    .default({ maxFailures: 5, baseSeconds: 30, maxMinutes: 15 }),
+  /** auto: the shared token stops working once the first administrator has enrolled. on / off: keep it / never allow it */
+  legacyToken: z.enum(["auto", "on", "off"]).default("auto"),
+  /** Serve https with this certificate and key (made by scripts/make-ca.sh). Without it the service speaks plain http */
+  tls: z.object({ cert: absolute, key: absolute }).optional(),
+  /** Host names the service answers to, besides the origin's own and localhost. Anything else gets 421: it blocks DNS rebinding */
+  allowedHosts: z.array(z.string().min(1).max(253).transform((h) => h.toLowerCase())).max(20).default([]),
+}).superRefine((a, ctx) => {
+  if (a.tls && !a.origin?.startsWith("https://")) ctx.addIssue({ code: "custom", path: ["origin"], message: "tls needs an https origin" });
+  if (!a.origin || !a.passkeys) return;
+  const url = new URL(a.origin);
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host)) {
+    ctx.addIssue({ code: "custom", path: ["origin"], message: "passkeys need a host name in the origin, not an IP address (set passkeys to false to use only password and code)" });
+    return;
+  }
+  if (url.protocol !== "https:" && host !== "localhost") ctx.addIssue({ code: "custom", path: ["origin"], message: "passkeys need https (or localhost)" });
+  const rp = a.rpId ?? host;
+  if (host !== rp && !host.endsWith(`.${rp}`)) ctx.addIssue({ code: "custom", path: ["rpId"], message: `rpId "${rp}" must be the origin's host name or a parent domain of it` });
+});
+
 export const configSchema = z
   .object({
     containers: z.array(containerSchema).min(1),
     modes: z.record(z.string().regex(/^[a-z0-9_-]+$/), modeSchema),
     models: modelsSchema.optional(),
+    /** Accounts, audit log and OAuth. Without it the service works as before, with only the shared token */
+    auth: authSchema.optional(),
   })
   .superRefine((cfg, ctx) => {
     const names = new Set(cfg.containers.map((c) => c.name));
@@ -93,6 +146,7 @@ export type Config = z.infer<typeof configSchema>;
 export type ContainerConfig = Config["containers"][number];
 export type ModelsConfig = NonNullable<Config["models"]>;
 export type StoreConfig = ModelsConfig["stores"][number];
+export type AuthConfig = NonNullable<Config["auth"]>;
 export type PresetsConfig = NonNullable<ModelsConfig["presets"]>;
 
 export class ConfigError extends Error {}
