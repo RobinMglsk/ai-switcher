@@ -1,6 +1,6 @@
 import { readdirSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
-import { FONT_FILES, buildApp } from "../src/app.js";
+import { FONT_FILES, buildApp, maskSecrets } from "../src/app.js";
 import { FailureLimiter } from "../src/auth/legacy.js";
 import { ServiceManager } from "../src/service.js";
 import { FakeDocker, fakeSystem, testConfig } from "./helpers.js";
@@ -30,6 +30,14 @@ describe("authentication", () => {
     const r = await app.inject({ url: "/api/status" });
     expect(r.statusCode).toBe(401);
     expect(r.headers["www-authenticate"]).toBe("Bearer");
+  });
+
+  it("does not let a percent-encoded path skip authentication", async () => {
+    for (const [method, url] of [["GET", "/%61pi/status"], ["GET", "/a%70i/containers/llama/logs"], ["POST", "/%61pi/containers/llama/restart"], ["POST", "/%6dcp"], ["GET", "/%61uth/session/../status"]] as const) {
+      const r = await app.inject({ method, url });
+      expect([401, 404], `${method} ${url}`).toContain(r.statusCode);
+    }
+    expect(docker.calls.some((c) => /restart|stop|start/.test(String(c)))).toBe(false);
   });
 
   it("rejects a wrong token and a non-bearer scheme", async () => {
@@ -175,5 +183,14 @@ describe("REST API", () => {
     const second = await app.inject({ method: "POST", url: "/api/mode/comfy", headers: auth });
     expect(second.statusCode).toBe(409);
     expect((await first).statusCode).toBe(200);
+  });
+});
+
+describe("request log", () => {
+  it("masks invite tokens and OAuth secrets", () => {
+    expect(maskSecrets("/invite/abc123")).toBe("/invite/***");
+    expect(maskSecrets("/auth/invite/abc123/start")).toBe("/auth/invite/***/start");
+    expect(maskSecrets("/oauth/callback?code=xyz&state=s&token=t")).toBe("/oauth/callback?code=***&state=s&token=***");
+    expect(maskSecrets("/api/status")).toBe("/api/status");
   });
 });

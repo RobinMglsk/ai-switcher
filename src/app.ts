@@ -117,6 +117,23 @@ function parseBody<S extends z.ZodTypeAny>(schema: S, body: unknown): z.infer<S>
 /** Paths that must declare what they need: the API, sign-in, OAuth and the MCP endpoint. */
 const guarded = (path: string) => /^\/(api|auth|oauth|\.well-known)\//.test(path) || path === "/mcp";
 
+/** Enrollment tokens (in the path) and OAuth codes or tokens (in the query) must not end up in the request log. */
+export function maskSecrets(url: string): string {
+  const [path = "", query] = url.split("?");
+  const p = path.replace(/(\/invite\/)[^/]+/g, "$1***");
+  return query === undefined ? p : `${p}?${query.replace(/\b(code|token|refresh_token|code_verifier|client_secret|password)=[^&]*/g, "$1=***")}`;
+}
+
+/** The path as the router sees it (percent-decoded), for requests that matched no route. */
+function decodedPath(url: string): string {
+  const raw = url.split("?")[0]!;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return "/api/"; // not decodable: treat as guarded so it is refused rather than let through
+  }
+}
+
 const flag = (v: string | undefined) => v === "true" || v === "1";
 
 /** Route options that declare the permission a route needs, and optionally how to describe the action in the audit log. */
@@ -170,7 +187,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   }
   const { manager, token } = opts;
   const limiter = opts.limiter ?? new FailureLimiter();
-  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 1_000_000, ...(opts.tls ? { https: { ...opts.tls, minVersion: "TLSv1.2" as const } } : {}) }) as unknown as FastifyInstance;
+  const app = Fastify({ logger: opts.logger ? { serializers: { req: (req: FastifyRequest) => ({ method: req.method, url: maskSecrets(req.url), host: req.headers.host, remoteAddress: req.ip }) } } : false, bodyLimit: 1_000_000, ...(opts.tls ? { https: { ...opts.tls, minVersion: "TLSv1.2" as const } } : {}) }) as unknown as FastifyInstance;
 
   // A browser that was tricked into sending a request to this box under an attacker's name (DNS rebinding) sends that name as Host.
   const allowedHosts = opts.allowedHosts ? new Set(opts.allowedHosts.map((h) => h.toLowerCase())) : undefined;
@@ -312,8 +329,9 @@ export function buildApp(opts: AppOptions): FastifyInstance {
 
   // ---- everything under /api, /auth and /mcp needs a valid credential (unless public), and the permission its route declares
   app.addHook("onRequest", async (req: FastifyRequest, reply: FastifyReply) => {
-    const path = req.url.split("?")[0]!;
-    if (!guarded(path)) return;
+    // Decide on the route that matched, not on the raw URL: the router decodes %61pi to api, a regex on req.url does not.
+    const path = req.routeOptions.url ?? decodedPath(req.url);
+    if (!guarded(path)) return; // not a route (404) or a public static page
     const cfg = req.routeOptions.config ?? {};
     if (cfg.public) return;
 
