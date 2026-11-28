@@ -2,6 +2,7 @@ import { dirname } from "node:path";
 import type { ModelsConfig } from "../config.js";
 import { AppError, type ServiceManager } from "../service.js";
 import { BenchService, type BenchJob, type BenchState } from "./bench.js";
+import { readLoaded, requestLoad, type LoadedState } from "./loaded.js";
 import { DownloadManager, type DownloadJob, type DownloadRequest } from "./download.js";
 import { PresetService, type PresetsState } from "./presets.js";
 import { ModelStore, type ModelFile, type Space } from "./store.js";
@@ -21,6 +22,17 @@ export interface Overview {
   presets: { enabled: boolean; writable: boolean; service: string | null; running: boolean };
   /** Whether a Hugging Face token is configured on the server (never the token itself) */
   hasToken: boolean;
+}
+
+const READY_MS = 5 * 60_000;
+
+export interface LoadResult extends LoadedState {
+  preset: string;
+  /** switched: llama was off and mode was changed; restarted: container restarted; kept: left running */
+  action: "switched" | "restarted" | "kept";
+  /** The router was asked to load the preset (false for a server without that endpoint) */
+  requested: boolean;
+  wanted: { model: string | null; ctx: number | null };
 }
 
 export interface ModelServiceOptions {
@@ -164,6 +176,56 @@ export class ModelService {
     const state = await this.requirePresets().remove(name);
     await this.bench?.forget(name).catch(() => undefined);
     return { state, restarted: opts.restart ? await this.restartService() : false };
+  }
+
+  /** What llama.cpp has in memory right now, with context sizes */
+  async loaded(): Promise<LoadedState> {
+    const presets = this.requirePresets();
+    const c = (await this.opts.manager.status()).containers.find((x) => x.name === presets.cfg.service);
+    if (c?.state !== "running") return { reachable: false, router: false, loaded: [] };
+    return readLoaded(this.opts.manager.endpoint(presets.cfg.service), (n) => presets.settingsOf(n), this.opts.fetchFn);
+  }
+
+  /**
+   * Makes llama.cpp serve a preset: switches to the mode that runs it if needed (a fresh start reads the preset
+   * file), otherwise restarts it, waits until it answers, loads the preset and reports what is loaded.
+   */
+  async loadPreset(name: string, opts: { restart?: boolean } = {}): Promise<LoadResult> {
+    const presets = this.requirePresets();
+    const service = presets.cfg.service;
+    const view = (await presets.state()).presets.find((p) => p.name === name);
+    if (!view) throw new AppError(`preset "${name}" does not exist`, 404);
+    if (view.problems.length) throw new AppError(`preset "${name}" cannot load: ${view.problems.join("; ")}`, 409);
+    const manager = this.opts.manager;
+    const c = (await manager.status()).containers.find((x) => x.name === service);
+    let action: LoadResult["action"];
+    let ready: boolean;
+    if (c?.state === "running") {
+      if (opts.restart !== false) {
+        await manager.containerAction(service, "restart");
+        action = "restarted";
+      } else action = "kept";
+      ready = await manager.waitUntilReady(service, READY_MS);
+    } else {
+      const mode = manager.modeStarting(service);
+      if (!mode) throw new AppError(`no mode starts "${service}", start it by hand`, 409);
+      await manager.switchMode(mode, { waitReadyMs: READY_MS });
+      ready = await manager.waitUntilReady(service, 1000);
+      action = "switched";
+    }
+    if (!ready) throw new AppError(`${service} did not become ready within ${READY_MS / 1000} s, check its logs`, 504);
+    const base = manager.endpoint(service);
+    let requested = false;
+    if (base) {
+      try {
+        requested = await requestLoad(base, name, this.opts.fetchFn);
+      } catch (e) {
+        throw new AppError(e instanceof Error ? e.message : String(e), 502);
+      }
+    }
+    const state = await this.loaded();
+    const settings = await presets.settingsOf(name);
+    return { preset: name, action, requested, ...state, wanted: { model: settings.model ?? null, ctx: Number(settings.c) > 0 ? Number(settings.c) : null } };
   }
 
   /** Restarts the llama container so it re-reads the preset file, but only if it is running. */

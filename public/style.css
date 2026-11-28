@@ -268,3 +268,4 @@ input[type="checkbox"] { min-width: 0; flex: none; padding: 0; }
 .bench-history li::before { content: ""; }
 .bench-table { width: 100%; border-collapse: collapse; font: 400 .8rem var(--mono); }
 .bench-table th, .bench-table td { text-align: left; padding: 6px 10px 6px 0; border-bottom: 1px dashed var(--border-strong); }
+.loaded-model { margin-right: 14px; }
