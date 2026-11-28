@@ -141,6 +141,7 @@ export function run(argv: string[], configPath: string, out: (line: string) => v
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  process.umask(0o077); // a database, WAL file or backup created here must not be readable by other users (same as the service)
   try {
     process.exitCode = run(process.argv.slice(2), process.env.AI_SWITCH_CONFIG ?? "config/config.json", (l) => console.log(l));
   } catch (e) {
