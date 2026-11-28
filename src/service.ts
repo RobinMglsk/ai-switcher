@@ -86,6 +86,13 @@ export class ServiceManager {
     return this.config.containers.map((c) => c.name);
   }
 
+  /** Origin (scheme, host, port) the service answers on from here, taken from its health or public url */
+  endpoint(name: string): string | undefined {
+    const c = this.container(name);
+    const u = c.healthUrl ?? c.url;
+    return u ? new URL(u).origin : undefined;
+  }
+
   private container(name: string): ContainerConfig {
     const c = this.config.containers.find((x) => x.name === name);
     if (!c) throw new AppError(`unknown container "${name}" (managed: ${this.containerNames.join(", ")})`, 404);

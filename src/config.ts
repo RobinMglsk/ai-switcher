@@ -42,6 +42,8 @@ const presetsSchema = z.object({
   /** Where that store is mounted inside the llama container; preset paths must start with it */
   containerPrefix: z.string().default("/models"),
   backupDir: absolute.optional(),
+  /** Benchmark results (JSON). Defaults to bench.json next to the backup folder */
+  benchFile: absolute.optional(),
   keepBackups: z.number().int().min(1).max(100).default(10),
 });
 
