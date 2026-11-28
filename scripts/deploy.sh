@@ -67,5 +67,6 @@ REMOTE
 
 sleep 3
 ssh_ "curl -fsSk https://127.0.0.1:$PORT/healthz || curl -fsS http://127.0.0.1:$PORT/healthz" && echo
-echo "==> done. First sign-in: ssh $HOST 'docker exec ai-switch node --disable-warning=ExperimentalWarning dist/cli.js setup'"
-echo "    (the shared token in $REMOTE_DIR/.env keeps working until the first administrator has enrolled)"
+echo "==> done. With an \"auth\" block in $REMOTE_DIR/config.json (README, Accounts), create the first administrator with:"
+echo "    ssh $HOST 'docker exec ai-switch node --disable-warning=ExperimentalWarning dist/cli.js setup'"
+echo "    (the shared token in $REMOTE_DIR/.env keeps working until that administrator has enrolled; without an auth block it is the only credential)"
