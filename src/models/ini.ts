@@ -23,9 +23,10 @@ export function validateName(name: string): void {
   if (!NAME_RE.test(name)) throw new IniError(`invalid preset name "${name}" (letters, digits, . _ - and at most 64 characters)`);
 }
 
-export function validateEntries(entries: Record<string, string>): void {
+/** `known` are keys already in the file: llama.cpp accepts more than we allow to create, and those must stay editable */
+export function validateEntries(entries: Record<string, string>, known: ReadonlySet<string> = new Set()): void {
   for (const [key, value] of Object.entries(entries)) {
-    if (!KEY_RE.test(key)) throw new IniError(`invalid key "${key}" (lowercase letters, digits and - only)`);
+    if (!KEY_RE.test(key) && !known.has(key)) throw new IniError(`invalid key "${key}" (lowercase letters, digits and - only)`);
     if (typeof value !== "string" || value.length === 0) throw new IniError(`key "${key}" needs a value (remove the key instead of leaving it empty)`);
     if (value.length > MAX_VALUE_LENGTH) throw new IniError(`value of "${key}" is too long`);
     if (/[\r\n\0]/.test(value)) throw new IniError(`value of "${key}" must be a single line`);
@@ -86,10 +87,12 @@ export class IniDocument {
 
   /** Replace the keys of a section: existing lines are edited in place, missing keys are removed, new keys are appended. */
   setSection(name: string, entries: Record<string, string>): void {
-    validateName(name);
-    validateEntries(entries);
     const range = this.find(name);
-    if (!range) throw new IniError(`preset "${name}" does not exist`);
+    if (!range) {
+      validateName(name);
+      throw new IniError(`preset "${name}" does not exist`);
+    }
+    validateEntries(entries, new Set(Object.keys(this.get(name) ?? {})));
     const wanted = new Map(Object.entries(entries));
     const seen = new Set<string>();
     const kept: Line[] = [];
@@ -128,10 +131,12 @@ export class IniDocument {
    * header belongs to that next section even though it parses as the tail of this one, so it is kept.
    */
   removeSection(name: string): void {
-    validateName(name);
     if (name === "*") throw new IniError('"*" is the defaults section and cannot be removed');
     const range = this.find(name);
-    if (!range) throw new IniError(`preset "${name}" does not exist`);
+    if (!range) {
+      validateName(name);
+      throw new IniError(`preset "${name}" does not exist`);
+    }
     let start = range.start;
     while (start > 0 && this.lines[start - 1]!.kind === "comment") start--;
     let end = range.end;

@@ -110,6 +110,7 @@ export class ModelService {
 
   async deleteFile(storeId: string, path: string, opts: { force?: boolean } = {}): Promise<string[]> {
     const store = this.store(storeId);
+    if (this.downloads.isWriting(storeId, path)) throw new AppError(`"${path}" is being downloaded: cancel the download first`, 409);
     if (this.presets && storeId === this.opts.config.presets?.store && !opts.force) {
       const users = (await this.presets.usage()).get(path);
       if (users?.length) throw new AppError(`"${path}" is used by preset ${users.join(", ")}: change the preset first, or delete anyway`, 409);

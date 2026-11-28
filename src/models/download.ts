@@ -110,6 +110,11 @@ export class DownloadManager {
     return j ? { ...j.dto } : undefined;
   }
 
+  /** True while a queued or running download is writing this file (or its .part) */
+  isWriting(storeId: string, path: string): boolean {
+    return [...this.jobs.values()].some((j) => (j.dto.status === "queued" || j.dto.status === "downloading") && j.dto.store === storeId && (path === j.dto.path || path === j.dto.path + PART_SUFFIX));
+  }
+
   get active(): number {
     return [...this.jobs.values()].filter((j) => j.dto.status === "queued" || j.dto.status === "downloading").length;
   }
