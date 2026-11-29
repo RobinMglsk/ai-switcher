@@ -8,6 +8,7 @@ import { assessFit, type Fit } from "./fit.js";
 import { inspectGguf, type GgufInfo } from "./gguf.js";
 import { realInside, resolveInside, safeSegments } from "./paths.js";
 import { DownloadManager, type DownloadJob, type DownloadRequest } from "./download.js";
+import { HfClient, type RepoFile, type RepoHit } from "./hf.js";
 import { PresetService, type PresetsState } from "./presets.js";
 import { ModelStore, type ModelFile, type Space } from "./store.js";
 
@@ -70,6 +71,7 @@ export interface ModelServiceOptions {
 export class ModelService {
   readonly stores: Map<string, ModelStore>;
   readonly downloads: DownloadManager;
+  readonly hf: HfClient;
   readonly presets: PresetService | undefined;
   readonly bench: BenchService | undefined;
   private readonly env: NodeJS.ProcessEnv;
@@ -89,6 +91,13 @@ export class ModelService {
       allowInsecure: opts.allowInsecure,
       fetchFn: opts.fetchFn,
       stallMs: opts.stallMs,
+    });
+    this.hf = new HfClient({
+      hosts: config.download.hosts,
+      getToken: () => this.token,
+      baseUrl: opts.baseUrl,
+      allowInsecure: opts.allowInsecure,
+      fetchFn: opts.fetchFn,
     });
     if (config.presets) {
       const store = this.stores.get(config.presets.store);
@@ -152,6 +161,15 @@ export class ModelService {
       presets: { enabled: this.presets !== undefined, writable, service: this.presets?.cfg.service ?? null, running },
       hasToken: this.token !== undefined,
     };
+  }
+
+  searchRepos(query: string, opts: { gguf?: boolean } = {}): Promise<RepoHit[]> {
+    return this.hf.search(query, opts);
+  }
+
+  /** The files of a repo that fit a store, split GGUF parts grouped into one entry each */
+  repoFiles(repo: string, storeId: string, revision?: string): Promise<RepoFile[]> {
+    return this.hf.files(repo, this.store(storeId).cfg.extensions, revision);
   }
 
   async startDownload(req: DownloadRequest): Promise<DownloadJob> {

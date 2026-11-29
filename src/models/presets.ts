@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { PresetsConfig } from "../config.js";
 import { AppError } from "../service.js";
 import { IniDocument, IniError } from "./ini.js";
+import { splitSiblings } from "./paths.js";
 import type { ModelStore } from "./store.js";
 
 /** Keys whose value is a model file inside the llama container */
@@ -64,6 +65,13 @@ export class PresetService {
         problems.push(`${key} is outside ${this.cfg.containerPrefix}`);
       } else if (!(await this.store.exists(rel).catch(() => false))) {
         problems.push(`${key} file not found: ${value}`);
+      } else {
+        // llama.cpp loads the other parts of a split model by name: a missing one fails at load time
+        const siblings = splitSiblings(rel.split("/").pop()!);
+        const dir = rel.slice(0, rel.lastIndexOf("/") + 1);
+        const missing: string[] = [];
+        for (const [i, n] of (siblings ?? []).entries()) if (!(await this.store.exists(dir + n).catch(() => false))) missing.push(String(i + 1));
+        if (missing.length) problems.push(`${key} is a split model and part ${missing.join(", ")} of ${siblings!.length} is missing: download all parts`);
       }
     }
     return problems;

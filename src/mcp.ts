@@ -191,10 +191,33 @@ function registerModelTools(define: Define, models: ModelService): void {
   );
 
   define(
+    "search_huggingface",
+    {
+      description: "Search Hugging Face for model repos (GGUF only by default), most downloaded first. Follow up with list_repo_files to see the files.",
+      inputSchema: { query: z.string().describe("Search text, e.g. gpt-oss 120b"), gguf_only: z.boolean().optional().describe("Only repos with GGUF files, default true") },
+      annotations: { readOnlyHint: true },
+    },
+    "models.read",
+    async ({ query, gguf_only }) => ({ results: await models.searchRepos(query, { gguf: gguf_only !== false }) }),
+  );
+
+  define(
+    "list_repo_files",
+    {
+      description:
+        "List the downloadable files of a Hugging Face repo for a store with size and quant. Split GGUF files (-00001-of-00003) come as one entry: pass its `file` to download_model and all parts are fetched together.",
+      inputSchema: { store: z.enum(stores).describe("Which store the file is for (decides the file types)"), repo: z.string().describe('"owner/name"'), revision: z.string().optional() },
+      annotations: { readOnlyHint: true },
+    },
+    "models.read",
+    async ({ store, repo, revision }) => ({ repo, files: await models.repoFiles(repo, store, revision) }),
+  );
+
+  define(
     "download_model",
     {
       description:
-        "Download a model file from Hugging Face into a store (queued, resumable, sha256-verified, refuses when disk space is short). " +
+        "Download a model file from Hugging Face into a store (queued, resumable, sha256-verified, refuses when disk space is short). A split GGUF (name-00001-of-00003.gguf) downloads all its parts together. " +
         "ComfyUI needs a folder such as diffusion_models, text_encoders, vae, loras or unet. Returns immediately: check progress with get_downloads.",
       inputSchema: {
         store: z.enum(stores).describe("Where to put the file"),

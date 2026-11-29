@@ -144,18 +144,159 @@ export function createModels({ api }) {
     });
   });
 
+  // ---- hugging face browser ----
+  const hf = { query: "", gguf: true, hits: null, repo: "", files: null, loading: "", error: "" };
+
+  const fmtCount = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
+
+  function renderHfForm() {
+    const form = $("hf-form");
+    const q = el("input", { id: "hf-q", name: "q", type: "search", placeholder: "search Hugging Face, e.g. gpt-oss 120b", autocomplete: "off", spellcheck: "false", maxlength: "100", value: hf.query });
+    const gguf = el("input", { id: "hf-gguf", name: "gguf", type: "checkbox" });
+    gguf.checked = hf.gguf;
+    gguf.addEventListener("change", () => { hf.gguf = gguf.checked; });
+    form.replaceChildren(
+      el("div", { class: "field wide" }, el("label", { class: "label", for: "hf-q" }, "search"), q),
+      el("div", { class: "field" }, el("label", { class: "check" }, gguf, " GGUF repos only")),
+      el("div", { class: "field" }, el("button", { type: "submit", class: "btn btn-primary" }, "Search")));
+  }
+
+  $("hf-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    hf.query = String(new FormData(e.target).get("q") ?? "").trim();
+    if (!hf.query) return;
+    hf.repo = "";
+    hf.files = null;
+    hf.error = "";
+    hf.hits = null;
+    hf.loading = "searching...";
+    renderHfBrowser();
+    try {
+      hf.hits = (await api(`/api/models/hf/search?q=${encodeURIComponent(hf.query)}&gguf=${hf.gguf}`)).results;
+    } catch (err) {
+      if (err.message === "auth") return;
+      hf.error = err.message;
+    }
+    hf.loading = "";
+    renderHfBrowser();
+  });
+
+  async function openRepo(repo) {
+    const store = $("dl-store")?.value;
+    hf.repo = repo;
+    hf.files = null;
+    hf.error = "";
+    hf.loading = `loading the files of ${repo}...`;
+    renderHfBrowser();
+    try {
+      hf.files = (await api(`/api/models/hf/files?repo=${encodeURIComponent(repo)}&store=${encodeURIComponent(store)}`)).files;
+    } catch (err) {
+      if (err.message === "auth") return;
+      hf.error = err.message;
+    }
+    hf.loading = "";
+    renderHfBrowser();
+  }
+
+  function fileRow(f) {
+    const store = () => $("dl-store")?.value;
+    const folder = () => $("dl-folder")?.value.trim();
+    const get = () => act(`starting download of ${f.name}...`, async () => {
+      const body = { store: store(), repo: hf.repo, file: f.file };
+      if (folder()) body.folder = folder();
+      await api("/api/models/downloads", "POST", body);
+      await pollDownloads();
+      return f.parts > 1 ? `downloading all ${f.parts} parts of ${f.name.replace(/ \(\d+ parts\)$/, "")}` : `downloading ${f.name}`;
+    });
+    return el("tr", {},
+      el("td", { class: "path" }, f.name, f.incomplete ? el("span", { class: "tag warn" }, "parts missing in the repo") : null),
+      el("td", {}, f.quant ?? ""),
+      el("td", { class: "num" }, f.parts > 1 ? `${f.parts}` : ""),
+      el("td", { class: "num" }, fmtBytes(f.sizeBytes)),
+      el("td", { class: "act" }, el("button", { type: "button", class: "btn btn-primary", disabled: f.incomplete, onclick: get, "aria-label": `download ${f.name}` }, "Download")));
+  }
+
+  function renderHfBrowser() {
+    const box = $("hf-browser");
+    const th = (t, cls) => el("th", { scope: "col", class: cls }, t);
+    const parts = [];
+    if (hf.loading) parts.push(el("p", { class: "desc", role: "status" }, hf.loading));
+    if (hf.error) parts.push(el("p", { class: "error", role: "alert" }, hf.error));
+    if (hf.repo && hf.files) {
+      parts.push(el("div", { class: "store" },
+        el("h3", { class: "store-title" }, hf.repo, el("span", { class: "comment-inline" }, `${hf.files.length} file${hf.files.length === 1 ? "" : "s"} · downloads into the store and folder chosen below`),
+          el("button", { type: "button", class: "btn btn-ghost", onclick: () => { hf.repo = ""; hf.files = null; renderHfBrowser(); } }, "Back to results")),
+        hf.files.length
+          ? el("table", { class: "table", "aria-label": `files in ${hf.repo}` }, el("thead", {}, el("tr", {}, th("file"), th("quant"), th("parts", "num"), th("size", "num"), th(el("span", { class: "sr-only" }, "actions")))), el("tbody", {}, ...hf.files.map(fileRow)))
+          : el("p", { class: "desc" }, "no files of a type this store accepts")));
+    } else if (hf.hits) {
+      parts.push(hf.hits.length
+        ? el("table", { class: "table", "aria-label": "search results" },
+          el("thead", {}, el("tr", {}, th("repo"), th("downloads", "num"), th("likes", "num"), th(el("span", { class: "sr-only" }, "actions")))),
+          el("tbody", {}, ...hf.hits.map((h) => el("tr", {},
+            el("td", { class: "path" }, h.repo, h.gated ? el("span", { class: "tag warn" }, "gated") : null),
+            el("td", { class: "num" }, fmtCount(h.downloads)),
+            el("td", { class: "num" }, fmtCount(h.likes)),
+            el("td", { class: "act" }, el("button", { type: "button", class: "btn", onclick: () => openRepo(h.repo), "aria-label": `show files of ${h.repo}` }, "Files"))))))
+        : el("p", { class: "desc" }, "no repos found"));
+    }
+    box.replaceChildren(...parts);
+  }
+
   // ---- downloads ----
+  /** Parts of one split model show as a single download (id = the group id, which the API accepts) */
+  function collapseGroups(list) {
+    const groups = new Map();
+    const out = [];
+    for (const d of list) {
+      if (!d.group) { out.push(d); continue; }
+      if (!groups.has(d.group)) {
+        const g = { members: [], at: out.length };
+        groups.set(d.group, g);
+        out.push(null);
+      }
+      groups.get(d.group).members.push(d);
+    }
+    for (const [group, { members, at }] of groups) {
+      const sorted = [...members].sort((a, b) => a.part - b.part);
+      const live = (m) => m.status === "queued" || m.status === "downloading";
+      const current = sorted.find((m) => m.status === "downloading") ?? sorted.find(live);
+      const failed = sorted.find((m) => m.status === "error");
+      const done = sorted.filter((m) => m.status === "done").length;
+      const sizeKnown = sorted.every((m) => m.totalBytes);
+      const first = sorted[0];
+      const prefix = first.file.replace(/-\d{5}-of-\d{5}(\.[^.]+)$/, "$1");
+      out[at] = {
+        ...first,
+        id: group,
+        file: prefix,
+        path: first.path.replace(/-\d{5}-of-\d{5}(\.[^.]+)$/, "$1"),
+        status: current ? (current.status === "downloading" || done ? "downloading" : "queued") : failed ? "error" : done === sorted.length ? "done" : "cancelled",
+        bytes: sorted.reduce((n, m) => n + m.bytes, 0),
+        totalBytes: sizeKnown ? sorted.reduce((n, m) => n + m.totalBytes, 0) : null,
+        pct: ((done + (current?.totalBytes ? current.bytes / current.totalBytes : 0)) / sorted.length) * 100,
+        speedBps: current?.speedBps ?? 0,
+        etaSeconds: null,
+        error: failed?.error ?? (sorted.find((m) => m.error)?.error ?? null),
+        verified: sorted.every((m) => m.verified),
+        partNote: `${sorted.length === first.parts ? "" : `${sorted.length} of `}${first.parts} parts`,
+        current: current ? `part ${current.part} of ${first.parts}` : "",
+      };
+    }
+    return out;
+  }
+
   function downloadCard(d) {
     const live = d.status === "queued" || d.status === "downloading";
-    const pct = d.totalBytes ? Math.min(100, (d.bytes / d.totalBytes) * 100) : 0;
+    const pct = d.pct ?? (d.totalBytes ? Math.min(100, (d.bytes / d.totalBytes) * 100) : 0);
     const fill = el("span");
     fill.style.width = `${pct.toFixed(1)}%`;
     const detail = live
       ? d.status === "queued"
         ? "waiting for the running download to finish"
-        : [`${fmtBytes(d.bytes)}${d.totalBytes ? ` / ${fmtBytes(d.totalBytes)}` : ""}`, d.speedBps ? `${fmtBytes(d.speedBps)}/s` : "", d.etaSeconds ? `${fmtDuration(d.etaSeconds)} left` : ""].filter(Boolean).join(" · ")
+        : [d.current, `${fmtBytes(d.bytes)}${d.totalBytes ? ` / ${fmtBytes(d.totalBytes)}` : ""}`, d.speedBps ? `${fmtBytes(d.speedBps)}/s` : "", d.etaSeconds ? `${fmtDuration(d.etaSeconds)} left` : ""].filter(Boolean).join(" · ")
       : d.status === "done"
-        ? `${fmtBytes(d.bytes)} · ${d.verified ? "sha256 verified" : "no checksum published"}`
+        ? `${d.partNote ? `${d.partNote} · ` : ""}${fmtBytes(d.bytes)} · ${d.verified ? "sha256 verified" : "no checksum published"}`
         : d.status === "cancelled" ? "cancelled, the partial file is kept for resuming" : "";
     const badgeClass = d.status === "done" ? "ready" : d.status === "error" ? "failed" : live ? "starting" : "stopped";
     return el("article", { class: "card dl", "aria-label": `download ${d.file}` },
@@ -173,7 +314,7 @@ export function createModels({ api }) {
 
   function renderDownloads() {
     const list = overview?.downloads ?? [];
-    $("downloads").replaceChildren(...list.map(downloadCard));
+    $("downloads").replaceChildren(...collapseGroups(list).map(downloadCard));
   }
 
   // ---- GGUF info and memory fit ----
@@ -467,6 +608,8 @@ export function createModels({ api }) {
     if (!overview) return;
     renderStorage();
     renderForm();
+    renderHfForm();
+    renderHfBrowser();
     renderDownloads();
     renderInstalled();
     renderPresets();
@@ -505,7 +648,8 @@ export function createModels({ api }) {
       loaded = null;
       fits = {};
       openInfo.clear();
-      for (const id of ["storage", "downloads", "installed", "presets", "dl-form", "model-paths"]) $(id)?.replaceChildren();
+      Object.assign(hf, { query: "", hits: null, repo: "", files: null, loading: "", error: "" });
+      for (const id of ["storage", "downloads", "installed", "presets", "dl-form", "hf-form", "hf-browser", "model-paths"]) $(id)?.replaceChildren();
       say("");
     },
   };

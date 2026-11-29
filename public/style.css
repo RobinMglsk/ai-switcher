@@ -278,3 +278,10 @@ input[type="checkbox"] { min-width: 0; flex: none; padding: 0; }
 .info-row dt { color: var(--muted); }
 .info-row dd { margin: 0; text-align: right; }
 .info-panel .kv.add { grid-template-columns: auto 10rem auto; }
+
+/* hugging face browser */
+.hf-browser { margin: 18px 0 28px; }
+.hf-browser:empty { margin: 0; }
+.hf-browser .store-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.hf-browser .store-title .btn { margin-left: auto; }
+.check { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
