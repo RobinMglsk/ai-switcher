@@ -233,6 +233,17 @@ function registerModelTools(define: Define, models: ModelService): void {
   );
 
   define(
+    "refresh_model_lists",
+    {
+      description: "Make ComfyUI re-read its model folders so newly downloaded files show up in its loader nodes. Done automatically after a ComfyUI download finishes; use this after copying files by hand.",
+      inputSchema: { store: z.enum(stores).describe("The ComfyUI store") },
+    },
+    "models.download",
+    async ({ store }) => models.refreshStore(store),
+    ({ store }) => ({ action: "store.refresh", target: store, detail: { via: "mcp" } }),
+  );
+
+  define(
     "get_downloads",
     { description: "Show model downloads with progress, speed and errors.", inputSchema: {}, annotations: { readOnlyHint: true } },
     "models.read",

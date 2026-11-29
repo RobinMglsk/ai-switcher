@@ -444,6 +444,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
       return job;
     });
 
+    app.post<{ Params: { id: string } }>("/api/models/stores/:id/refresh", needs("models.download", (req) => ({ action: "store.refresh", target: str(paramsOf(req).id, 60) })), async (req) => models.refreshStore(req.params.id));
     app.delete<{ Querystring: { store?: string; path?: string; force?: string } }>("/api/models/files", needs("models.delete", (req) => ({ action: "model.delete", target: `${str(queryOf(req).store, 60)}:${str(queryOf(req).path, 240)}`, detail: { force: flag(queryOf(req).force) } })), async (req) => {
       const { store, path } = req.query;
       if (!store || !path) throw new AppError("store and path are required", 400);

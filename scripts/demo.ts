@@ -259,6 +259,7 @@ const models = new ModelService({
     const u = new URL(String(url));
     if (u.port === String((fakeHf.address() as AddressInfo).port)) return fetch(url, init); // the pretend Hugging Face
     const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { "content-type": "application/json" } });
+    if (u.pathname === "/object_info") return json({}); // the pretend ComfyUI reloading its model lists
     if (u.pathname === "/models") return json({ data: demoLoaded ? [{ id: demoLoaded, status: { value: "loaded" } }] : [] });
     if (u.pathname === "/props") return json({ default_generation_settings: { n_ctx: 32768 } });
     if (u.pathname === "/models/load") { // demo only: pretend loading takes a moment
