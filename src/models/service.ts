@@ -91,6 +91,7 @@ export class ModelService {
       allowInsecure: opts.allowInsecure,
       fetchFn: opts.fetchFn,
       stallMs: opts.stallMs,
+      onDone: (job) => this.refreshAfter(job),
     });
     this.hf = new HfClient({
       hosts: config.download.hosts,
@@ -170,6 +171,43 @@ export class ModelService {
   /** The files of a repo that fit a store, split GGUF parts grouped into one entry each */
   repoFiles(repo: string, storeId: string, revision?: string): Promise<RepoFile[]> {
     return this.hf.files(repo, this.store(storeId).cfg.extensions, revision);
+  }
+
+  /** Stores with fixed model folders (ComfyUI) belong to a service that only sees new files after its lists are reloaded */
+  private refreshable(id: string): { service: string; base: string } | undefined {
+    const cfg = this.store(id).cfg;
+    if (!cfg.folders || !cfg.service) return undefined;
+    const base = this.opts.manager.endpoint(cfg.service);
+    return base ? { service: cfg.service, base } : undefined;
+  }
+
+  private async refreshAfter(job: DownloadJob): Promise<DownloadJob["refresh"]> {
+    if (!this.refreshable(job.store)) return null;
+    try {
+      await this.refreshStore(job.store);
+      return { ok: true, message: "ComfyUI model lists reloaded" };
+    } catch (e) {
+      return { ok: false, message: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /**
+   * Makes ComfyUI re-read its model folders: /object_info rebuilds the file lists of the loader nodes
+   * (the folder cache is checked against the directory timestamps on each call).
+   */
+  async refreshStore(id: string): Promise<{ store: string; refreshed: true }> {
+    const target = this.refreshable(id);
+    if (!target) throw new AppError(`store "${id}" has no service with model lists to refresh`, 400);
+    const running = (await this.opts.manager.status()).containers.find((c) => c.name === target.service)?.state === "running";
+    if (!running) throw new AppError(`${target.service} is not running: it reads the model folders when it starts`, 409);
+    try {
+      const res = await (this.opts.fetchFn ?? fetch)(`${target.base}/object_info`, { signal: AbortSignal.timeout(60_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await res.arrayBuffer();
+    } catch (e) {
+      throw new AppError(`could not reach ${target.service} to refresh: ${e instanceof Error ? e.message : String(e)}`, 502);
+    }
+    return { store: id, refreshed: true };
   }
 
   async startDownload(req: DownloadRequest): Promise<DownloadJob> {

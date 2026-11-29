@@ -306,6 +306,7 @@ export function createModels({ api }) {
       live || d.status === "done" ? el("div", { class: "bar progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(pct)), "aria-label": `${d.file} progress` }, fill) : null,
       el("p", { class: "desc" }, detail),
       d.error ? el("p", { class: "error", role: "alert" }, d.error) : null,
+      d.refresh ? el("p", { class: d.refresh.ok ? "desc" : "error", role: d.refresh.ok ? "status" : "alert" }, d.refresh.ok ? d.refresh.message : `${d.refresh.message}: use "Refresh model lists" under Installed`) : null,
       el("div", { class: "actions" },
         live ? el("button", { type: "button", class: "btn btn-danger", onclick: () => act("cancelling...", async () => { await api(`/api/models/downloads/${d.id}`, "DELETE"); await pollDownloads(); return ""; }) }, "Cancel") : null,
         live ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => act("cancelling...", async () => { await api(`/api/models/downloads/${d.id}?discard=true`, "DELETE"); await pollDownloads(); await refreshAll(); return ""; }) }, "Cancel and discard") : null,
@@ -401,6 +402,7 @@ export function createModels({ api }) {
       ].filter(Boolean));
       return el("div", { class: "store" },
         el("h3", { class: "store-title" }, s.label, el("span", { class: "comment-inline" }, `${s.files.length} files, ${fmtGiB(bytes)}`)),
+        s.folders && s.service ? el("div", { class: "actions" }, el("button", { type: "button", class: "btn btn-ghost", onclick: () => act("refreshing...", async () => { await api(`/api/models/stores/${encodeURIComponent(s.id)}/refresh`, "POST"); return `${s.service} reloaded its model lists`; }) }, "Refresh model lists")) : null,
         s.files.length
           ? el("table", { class: "table", "aria-label": `${s.label} models` }, el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "file"), el("th", { scope: "col", class: "num" }, "size"), el("th", { scope: "col" }, el("span", { class: "sr-only" }, "actions")))), el("tbody", {}, ...rows))
           : el("p", { class: "desc" }, "no model files yet"));

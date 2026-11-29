@@ -44,7 +44,11 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise((r) => hf.close(r)));
 
+/** Replaced per test: ComfyUI's /object_info is not served by the Hugging Face fake */
+let fetchHook: (u: string | URL | Request, i?: RequestInit) => Promise<Response> = (u, i) => fetch(u, i);
+
 beforeEach(() => {
+  fetchHook = (u, i) => fetch(u, i);
   dir = mkdtempSync(join(tmpdir(), "aisw-api-"));
   mkdirSync(join(dir, "llama/qwen"), { recursive: true });
   mkdirSync(join(dir, "comfy"), { recursive: true });
@@ -61,7 +65,7 @@ beforeEach(() => {
     presets: { file: ini, service: "llama", store: "llama", containerPrefix: "/models", backupDir: join(dir, "bak"), keepBackups: 5 },
     download: { hosts: ["127.0.0.1"], minFreeGiB: 0, tokenEnv: "HF_TOKEN" },
   } as ModelsConfig;
-  models = new ModelService({ config, manager, env: {}, baseUrl: hfBase, allowInsecure: true });
+  models = new ModelService({ config, manager, env: {}, baseUrl: hfBase, allowInsecure: true, fetchFn: ((u: string | URL | Request, i?: RequestInit) => fetchHook(u, i)) as typeof fetch });
   app = buildApp({ manager, models, token: TOKEN, publicDir: "public" });
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -129,6 +133,40 @@ describe("downloads", () => {
     expect(files).toEqual([expect.objectContaining({ path: "vae/ae.safetensors", sizeBytes: PAYLOAD.length })]);
     expect((await api("GET", "/api/models/downloads")).json().downloads).toHaveLength(1);
     expect((await api("POST", "/api/models/downloads", { store: "comfy", folder: "vae", repo: "org/repo", file: "ae.safetensors" })).statusCode).toBe(409);
+  });
+
+  it("reloads the ComfyUI model lists when a ComfyUI download finishes, not for llama.cpp", async () => {
+    const hits: string[] = [];
+    const real = fetchHook;
+    fetchHook = async (u, i) => (String(u).includes(":8188/") ? (hits.push(String(u)), new Response("{}")) : real(u, i));
+    const id = (await api("POST", "/api/models/downloads", { store: "comfy", folder: "vae", repo: "org/repo", file: "ae.safetensors" })).json().id;
+    expect((await untilDone(id)).refresh).toEqual({ ok: true, message: "ComfyUI model lists reloaded" });
+    expect(hits).toEqual(["http://127.0.0.1:8188/object_info"]);
+    const l = (await api("POST", "/api/models/downloads", { store: "llama", repo: "org/repo", file: "m.gguf" })).json().id;
+    expect((await untilDone(l)).refresh).toBeNull();
+    expect(hits).toHaveLength(1);
+  });
+
+  it("keeps a finished download done when the refresh fails, and the button reports why", async () => {
+    const real = fetchHook;
+    fetchHook = async (u, i) => (String(u).includes(":8188/") ? new Response("no", { status: 500 }) : real(u, i));
+    const id = (await api("POST", "/api/models/downloads", { store: "comfy", folder: "vae", repo: "org/repo", file: "ae.safetensors" })).json().id;
+    const j = await untilDone(id);
+    expect(j.status).toBe("done");
+    expect(j.refresh).toEqual({ ok: false, message: expect.stringContaining("HTTP 500") });
+    const r = await api("POST", "/api/models/stores/comfy/refresh");
+    expect(r.statusCode).toBe(502);
+  });
+
+  it("refreshes on request, and refuses stores without model lists or a stopped service", async () => {
+    const real = fetchHook;
+    fetchHook = async (u, i) => (String(u).includes(":8188/") ? new Response("{}") : real(u, i));
+    expect((await api("POST", "/api/models/stores/comfy/refresh")).json()).toEqual({ store: "comfy", refreshed: true });
+    expect((await api("POST", "/api/models/stores/llama/refresh")).statusCode).toBe(400);
+    expect((await api("POST", "/api/models/stores/nope/refresh")).statusCode).toBe(404);
+    docker.states.set("comfy", "exited");
+    expect((await api("POST", "/api/models/stores/comfy/refresh")).statusCode).toBe(409);
+    expect((await app.inject({ method: "POST", url: "/api/models/stores/comfy/refresh" })).statusCode).toBe(401);
   });
 
   it("dismisses finished downloads and 404s unknown ones", async () => {

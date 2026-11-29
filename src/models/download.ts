@@ -42,6 +42,8 @@ export interface DownloadJob {
   parts: number | null;
   /** true: sha256 matched the checksum Hugging Face published. null: no checksum available */
   verified: boolean | null;
+  /** Result of telling the service that uses the store about the new file (ComfyUI model lists). null: nothing to refresh */
+  refresh: { ok: boolean; message: string } | null;
 }
 
 export interface DownloadOptions {
@@ -58,6 +60,8 @@ export interface DownloadOptions {
   stallMs?: number;
   concurrency?: number;
   keepFinished?: number;
+  /** Called after a download finished successfully; its result is stored on the job */
+  onDone?: (job: DownloadJob) => Promise<DownloadJob["refresh"]>;
 }
 
 interface Internal {
@@ -188,6 +192,7 @@ export class DownloadManager {
         group,
         part: siblings ? part : null,
         parts: siblings ? names.length : null,
+        refresh: null,
       },
       folder,
       fileName: segs[segs.length - 1]!,
@@ -276,6 +281,7 @@ export class DownloadManager {
     try {
       await this.transfer(j, store, controller);
       this.finish(j, "done");
+      if (this.opts.onDone) j.dto.refresh = await this.opts.onDone({ ...j.dto }).catch((e) => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
     } catch (e) {
       if (controller.signal.reason instanceof Cancelled) {
         if (j.discard) await rm(`${store.dir}/${j.dto.path}${PART_SUFFIX}`, { force: true });
