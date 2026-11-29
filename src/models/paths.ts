@@ -44,3 +44,29 @@ export function hasExtension(name: string, extensions: readonly string[]): boole
 }
 
 export const PART_SUFFIX = ".part";
+
+export const SPLIT_RE = /^(.*)-(\d{5})-of-(\d{5})(\.[A-Za-z0-9]+)$/;
+export interface SplitName {
+  prefix: string;
+  index: number;
+  total: number;
+  ext: string;
+}
+
+/** "model-00002-of-00003.gguf" -> its parts, or null for an ordinary file name */
+export function parseSplit(name: string): SplitName | null {
+  const m = SPLIT_RE.exec(name);
+  if (!m) return null;
+  const index = Number(m[2]);
+  const total = Number(m[3]);
+  if (total < 2 || total > 200 || index < 1 || index > total) return null;
+  return { prefix: m[1]!, index, total, ext: m[4]! };
+}
+
+/** The names of every part of the split model this file belongs to, in order */
+export function splitSiblings(name: string): string[] | null {
+  const s = parseSplit(name);
+  if (!s) return null;
+  const pad = (n: number) => String(n).padStart(5, "0");
+  return Array.from({ length: s.total }, (_, i) => `${s.prefix}-${pad(i + 1)}-of-${pad(s.total)}${s.ext}`);
+}

@@ -379,3 +379,54 @@ describe("assertAllowedUrl", () => {
     expect(() => ok("http://evil.com/x", true)).toThrow(/blocked/);
   });
 });
+
+describe("split GGUF downloads", () => {
+  const req = { store: "comfy", folder: "vae", repo: "a/b", file: "sub/m-00001-of-00003.gguf" };
+
+  it("downloads every part as one group, in order", async () => {
+    const m = make();
+    const first = await m.start(req);
+    expect(first).toMatchObject({ part: 1, parts: 3, path: "vae/m-00001-of-00003.gguf" });
+    expect(first.group).toBeTruthy();
+    const jobs = m.list().filter((j) => j.group === first.group);
+    expect(jobs.map((j) => j.part).sort()).toEqual([1, 2, 3]);
+    expect(jobs.every((j) => j.file.startsWith("sub/"))).toBe(true);
+    for (const j of jobs) expect((await settle(m, j.id)).status).toBe("done");
+    for (const n of ["00001", "00002", "00003"]) expect(existsSync(join(root, `vae/m-${n}-of-00003.gguf`))).toBe(true);
+    expect(seen.filter((x) => x.url.includes("/resolve/")).map((x) => x.url)).toEqual([1, 2, 3].map((n) => `/a/b/resolve/main/sub/m-0000${n}-of-00003.gguf`));
+  });
+
+  it("fetches only the missing parts and refuses when nothing is missing", async () => {
+    mkdirSync(join(root, "vae"));
+    writeFileSync(join(root, "vae/m-00001-of-00003.gguf"), "x");
+    const m = make();
+    await m.start(req);
+    expect(m.list().map((j) => j.part).sort()).toEqual([2, 3]);
+    for (const j of m.list()) await settle(m, j.id);
+    await expect(m.start(req)).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it("cancels and dismisses the whole group by its id", async () => {
+    mode.slowMs = 50;
+    const m = make();
+    const { group } = await m.start(req);
+    await new Promise((r) => setTimeout(r, 100));
+    m.cancel(group!);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(m.list().map((j) => j.status)).toEqual(["cancelled", "cancelled", "cancelled"]);
+    expect(m.get(group!)).toBeTruthy();
+    m.dismiss(group!);
+    expect(m.list()).toEqual([]);
+  });
+
+  it("drops the remaining parts when one fails", async () => {
+    mode.status = 500;
+    const m = make();
+    const { group } = await m.start(req);
+    for (let i = 0; i < 100 && m.list().some((j) => j.status === "queued" || j.status === "downloading"); i++) await new Promise((r) => setTimeout(r, 20));
+    const byPart = m.list().sort((a, b) => a.part! - b.part!);
+    expect(byPart.map((j) => j.status)).toEqual(["error", "cancelled", "cancelled"]);
+    expect(byPart[1]!.error).toMatch(/part 1 of 3 failed/);
+    expect(group).toBeTruthy();
+  });
+});

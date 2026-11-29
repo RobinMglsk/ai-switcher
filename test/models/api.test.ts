@@ -31,6 +31,11 @@ const INI = `[*]\nflash-attn = on\n\n[qwen]\nmodel = /models/qwen/q8.gguf\nc = 1
 
 beforeAll(async () => {
   hf = http.createServer((req, res) => {
+    if (req.url?.startsWith("/api/models/")) {
+      const tree = [1, 2].map((n) => ({ type: "file", path: `big-Q4_K_M-0000${n}-of-00002.gguf`, size: 10 * n }));
+      return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(tree));
+    }
+    if (req.url?.startsWith("/api/models")) return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify([{ id: "a/b-GGUF", downloads: 3 }]));
     if (req.url?.includes("/resolve/")) return void res.writeHead(302, { location: "/cdn/x", "x-linked-etag": `"${SHA}"` }).end();
     res.writeHead(200, { "content-length": String(PAYLOAD.length) }).end(PAYLOAD);
   });
@@ -307,5 +312,18 @@ describe("MCP model tools", () => {
     await c.callTool({ name: "remove_preset", arguments: { name: "viaMcp" } });
     expect(readFileSync(ini, "utf8")).toBe(INI);
     await c.close();
+  });
+});
+
+describe("hugging face browsing", () => {
+  it("searches and lists files with split parts grouped", async () => {
+    const search = await app.inject({ method: "GET", url: "/api/models/hf/search?q=big", headers: auth });
+    expect(search.json().results[0]).toMatchObject({ repo: "a/b-GGUF", downloads: 3 });
+    const files = await app.inject({ method: "GET", url: "/api/models/hf/files?repo=a/b-GGUF&store=llama", headers: auth });
+    expect(files.statusCode).toBe(200);
+    expect(files.json().files).toEqual([expect.objectContaining({ parts: 2, sizeBytes: 30, quant: "Q4_K_M", file: "big-Q4_K_M-00001-of-00002.gguf" })]);
+    expect((await app.inject({ method: "GET", url: "/api/models/hf/files?repo=a/b-GGUF", headers: auth })).statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: "/api/models/hf/search", headers: auth })).statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: "/api/models/hf/search?q=x" })).statusCode).toBe(401);
   });
 });

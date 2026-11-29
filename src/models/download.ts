@@ -5,7 +5,7 @@ import { Readable, Transform } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 import { AppError } from "../service.js";
-import { hasExtension, PART_SUFFIX, safeSegments } from "./paths.js";
+import { hasExtension, PART_SUFFIX, safeSegments, splitSiblings } from "./paths.js";
 import type { ModelStore } from "./store.js";
 
 export interface DownloadRequest {
@@ -35,6 +35,11 @@ export interface DownloadJob {
   startedAt: string;
   finishedAt: string | null;
   error: string | null;
+  /** Shared by the parts of one split model (-00001-of-00003), which are downloaded and cancelled together */
+  group: string | null;
+  /** 1-based position and count within the group */
+  part: number | null;
+  parts: number | null;
   /** true: sha256 matched the checksum Hugging Face published. null: no checksum available */
   verified: boolean | null;
 }
@@ -105,8 +110,10 @@ export class DownloadManager {
     return [...this.jobs.values()].map((j) => ({ ...j.dto })).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 
+  /** For a group id: a part that is still busy if there is one, else the first part */
   get(id: string): DownloadJob | undefined {
-    const j = this.jobs.get(id);
+    const members = this.resolve(id);
+    const j = members.find((m) => m.dto.status === "queued" || m.dto.status === "downloading") ?? members[0];
     return j ? { ...j.dto } : undefined;
   }
 
@@ -119,6 +126,7 @@ export class DownloadManager {
     return [...this.jobs.values()].filter((j) => j.dto.status === "queued" || j.dto.status === "downloading").length;
   }
 
+  /** Starts a download. A file named like -00001-of-00003.gguf brings all its parts along as one group. */
   async start(req: DownloadRequest): Promise<DownloadJob> {
     const store = this.opts.stores.get(req.store);
     if (!store) throw new AppError(`unknown store "${req.store}" (available: ${[...this.opts.stores.keys()].join(", ")})`, 404);
@@ -127,8 +135,10 @@ export class DownloadManager {
     if (!REVISION_RE.test(revision) || revision.includes("..")) throw new AppError("invalid revision", 400);
 
     const fileSegs = safeSegments(req.file);
-    const fileName = fileSegs[fileSegs.length - 1]!;
-    if (!hasExtension(fileName, store.cfg.extensions)) {
+    const dir = fileSegs.slice(0, -1);
+    const siblings = splitSiblings(fileSegs[fileSegs.length - 1]!);
+    const names = siblings ?? [fileSegs[fileSegs.length - 1]!];
+    if (!hasExtension(names[0]!, store.cfg.extensions)) {
       throw new AppError(`only ${store.cfg.extensions.join(", ")} files can be downloaded into "${store.id}"`, 400);
     }
 
@@ -141,22 +151,30 @@ export class DownloadManager {
       folder ??= req.repo.split("/")[1]!;
       if (!FOLDER_RE.test(folder)) throw new AppError("invalid folder name", 400);
     }
-    const path = `${folder}/${fileName}`;
 
-    if (await store.exists(path)) throw new AppError(`"${path}" already exists in ${store.id}`, 409);
-    for (const j of this.jobs.values()) {
-      const live = j.dto.status === "queued" || j.dto.status === "downloading";
-      if (live && j.dto.store === store.id && j.dto.path === path) throw new AppError(`"${path}" is already being downloaded`, 409);
+    const todo: { path: string; segs: string[]; part: number }[] = [];
+    for (const [i, fileName] of names.entries()) {
+      const path = `${folder}/${fileName}`;
+      if (await store.exists(path)) {
+        if (!siblings) throw new AppError(`"${path}" already exists in ${store.id}`, 409);
+        continue; // a split model with some parts already there: fetch only the missing ones
+      }
+      for (const j of this.jobs.values()) {
+        const live = j.dto.status === "queued" || j.dto.status === "downloading";
+        if (live && j.dto.store === store.id && j.dto.path === path) throw new AppError(`"${path}" is already being downloaded`, 409);
+      }
+      todo.push({ path, segs: [...dir, fileName], part: i + 1 });
     }
+    if (!todo.length) throw new AppError(`all ${names.length} parts already exist in ${store.id}/${folder}`, 409);
 
-    const url = `${this.baseUrl.origin}/${req.repo}/resolve/${encodeURIComponent(revision)}/${fileSegs.map(encodeURIComponent).join("/")}`;
-    const job: Internal = {
+    const group = siblings ? randomUUID().slice(0, 8) : null;
+    const jobs = todo.map(({ path, segs, part }): Internal => ({
       dto: {
         id: randomUUID().slice(0, 8),
         store: store.id,
         path,
         repo: req.repo,
-        file: req.file,
+        file: segs.join("/"),
         revision,
         status: "queued",
         bytes: 0,
@@ -167,43 +185,59 @@ export class DownloadManager {
         finishedAt: null,
         error: null,
         verified: null,
+        group,
+        part: siblings ? part : null,
+        parts: siblings ? names.length : null,
       },
       folder,
-      fileName,
-      url,
+      fileName: segs[segs.length - 1]!,
+      url: `${this.baseUrl.origin}/${req.repo}/resolve/${encodeURIComponent(revision)}/${segs.map(encodeURIComponent).join("/")}`,
       controller: null,
       discard: false,
       lastTick: 0,
       lastBytes: 0,
-    };
-    this.jobs.set(job.dto.id, job);
-    this.queue.push(job.dto.id);
-    this.pump();
-    return { ...job.dto };
-  }
-
-  /** Cancels a queued or running download. The partial file stays for resuming unless `discard` is set. */
-  cancel(id: string, opts: { discard?: boolean } = {}): DownloadJob {
-    const j = this.jobs.get(id);
-    if (!j) throw new AppError(`unknown download "${id}"`, 404);
-    if (j.dto.status === "queued") {
-      this.queue.splice(this.queue.indexOf(id), 1);
-      this.finish(j, "cancelled");
-    } else if (j.dto.status === "downloading") {
-      j.discard = opts.discard === true;
-      j.controller?.abort(new Cancelled());
-    } else {
-      throw new AppError("this download is already finished", 409);
+    }));
+    for (const job of jobs) {
+      this.jobs.set(job.dto.id, job);
+      this.queue.push(job.dto.id);
     }
-    return { ...j.dto };
+    this.pump();
+    return { ...jobs[0]!.dto };
   }
 
-  /** Removes a finished download from the list. */
+  /** A job id, or the id shared by a group of split parts */
+  private resolve(id: string): Internal[] {
+    const one = this.jobs.get(id);
+    if (one) return [one];
+    return [...this.jobs.values()].filter((j) => j.dto.group === id);
+  }
+
+  /** Cancels a queued or running download (every part for a group id). The partial file stays for resuming unless `discard` is set. */
+  cancel(id: string, opts: { discard?: boolean } = {}): DownloadJob {
+    const members = this.resolve(id);
+    if (!members.length) throw new AppError(`unknown download "${id}"`, 404);
+    const live = members.filter((j) => j.dto.status === "queued" || j.dto.status === "downloading");
+    if (!live.length) throw new AppError("this download is already finished", 409);
+    for (const j of live) this.cancelOne(j, opts.discard === true);
+    return { ...members[0]!.dto };
+  }
+
+  private cancelOne(j: Internal, discard: boolean): void {
+    if (j.dto.status === "queued") {
+      this.queue.splice(this.queue.indexOf(j.dto.id), 1);
+      this.finish(j, "cancelled");
+    } else {
+      j.discard = discard;
+      j.controller?.abort(new Cancelled());
+    }
+  }
+
+  /** Removes a finished download (or a whole finished group) from the list. */
   dismiss(id: string): void {
-    const j = this.jobs.get(id);
-    if (!j) throw new AppError(`unknown download "${id}"`, 404);
-    if (j.dto.status === "queued" || j.dto.status === "downloading") throw new AppError("cancel it first", 409);
-    this.jobs.delete(id);
+    const members = this.resolve(id);
+    if (!members.length) throw new AppError(`unknown download "${id}"`, 404);
+    if (members.some((j) => j.dto.status === "queued" || j.dto.status === "downloading")) throw new AppError("cancel it first", 409);
+    for (const j of members) this.jobs.delete(j.dto.id);
   }
 
   private pump(): void {
@@ -253,6 +287,17 @@ export class DownloadManager {
       }
     } finally {
       j.controller = null;
+    }
+    this.stopGroup(j);
+  }
+
+  /** One failed or cancelled part makes the rest of its group pointless: drop the parts that have not started */
+  private stopGroup(j: Internal): void {
+    if (!j.dto.group || (j.dto.status !== "error" && j.dto.status !== "cancelled")) return;
+    for (const other of this.resolve(j.dto.group)) {
+      if (other.dto.status !== "queued") continue;
+      this.queue.splice(this.queue.indexOf(other.dto.id), 1);
+      this.finish(other, "cancelled", `skipped: part ${j.dto.part} of ${j.dto.parts} ${j.dto.status === "error" ? "failed" : "was cancelled"}`);
     }
   }
 

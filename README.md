@@ -187,6 +187,11 @@ of both stores, and edits the llama.cpp presets.
 - **Downloads** go from `huggingface.co` into a store (the llama.cpp GGUF folder or a ComfyUI model type folder). They are queued (one at a time),
   resumable (a `.part` file is kept and continued with a Range request), checked against the sha256 Hugging Face publishes, and refused when
   the disk would drop below a reserve (`minFreeGiB`, default 20).
+- **Browse Hugging Face** in the Download section: search repos (GGUF only by default, most downloaded first), open one to see its files with quant
+  and size, and press Download. A split model (`name-00001-of-00003.gguf`) is one entry and one download card: all parts are fetched into the same
+  folder, in order, and cancelled together; if one part fails the rest are dropped. Asking for any part by hand (form, API or MCP) does the same,
+  and parts already on disk are skipped, so this also completes a half-downloaded split model. A preset whose split model misses a part shows
+  a problem naming the missing parts. API: `GET /api/models/hf/search?q=`, `GET /api/models/hf/files?repo=&store=`.
 - **Installed** shows every model file with its size, the presets that use it, unfinished downloads and Hugging Face cache links. Deleting
   takes two clicks, and a model that a preset still uses needs "Delete anyway". Deleting a cache link also removes the blob it points to,
   unless another link still uses it.
@@ -229,7 +234,7 @@ does the mounts for you when the paths exist on the server (`MODELS_DIR`, `COMFY
 | `GET /api/models/loaded` | What llama.cpp has in memory now (router `/models` and `/props`, or a single-model server) with context sizes |
 | `GET /api/models/bench` | Results per preset (newest first, up to 10, with the settings and quantisation measured) and the running or last job |
 
-MCP tools: `list_models`, `download_model`, `get_downloads`, `cancel_download`, `delete_model`, `get_presets`, `get_loaded_model`, `inspect_model`, `load_preset`, `get_benchmarks`, `benchmark_preset`, `save_preset`, `create_preset`, `remove_preset`.
+MCP tools: `list_models`, `search_huggingface`, `list_repo_files`, `download_model`, `get_downloads`, `cancel_download`, `delete_model`, `get_presets`, `get_loaded_model`, `inspect_model`, `load_preset`, `get_benchmarks`, `benchmark_preset`, `save_preset`, `create_preset`, `remove_preset`.
 
 **Benchmark.** Each preset card has a Benchmark button. It sends the same fixed prompt (about 90 tokens, 128 generated, temperature 0, prompt cache off) to
 llama.cpp with the preset name as `model`, once as a discarded warm-up (this loads the model, so it can take minutes) and three times measured, and stores the

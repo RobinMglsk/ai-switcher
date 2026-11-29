@@ -422,6 +422,15 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   if (models) {
     app.get("/api/models", needs("models.read"), async () => models.overview());
 
+    app.get<{ Querystring: { q?: string; gguf?: string } }>("/api/models/hf/search", needs("models.read"), async (req) => ({
+      results: await models.searchRepos(req.query.q ?? "", { gguf: req.query.gguf !== "false" }),
+    }));
+    app.get<{ Querystring: { repo?: string; store?: string; revision?: string } }>("/api/models/hf/files", needs("models.read"), async (req) => {
+      const { repo, store, revision } = req.query;
+      if (!repo || !store) throw new AppError("repo and store are required", 400);
+      return { repo, files: await models.repoFiles(repo, store, revision) };
+    });
+
     app.get("/api/models/downloads", needs("models.read"), async () => ({ downloads: models.downloads.list() }));
     app.post("/api/models/downloads", needs("models.download", (req) => ({ action: "download.start", target: `${str(bodyOf(req).store, 60)}:${str(bodyOf(req).repo, 100)}/${str(bodyOf(req).file, 150)}` })), async (req, reply) => {
       const job = await models.startDownload(parseBody(downloadBody, req.body));

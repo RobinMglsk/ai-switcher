@@ -203,3 +203,14 @@ describe("overview", () => {
     await expect(withToken.presetState()).rejects.toMatchObject({ statusCode: 404 });
   });
 });
+
+describe("split models", () => {
+  it("reports missing parts and clears once every part is there", async () => {
+    put("big/missing-00001-of-00003.gguf");
+    const problem = async () => (await svc.presetState()).presets.find((p) => p.name === "big")!.problems;
+    expect(await problem()).toEqual([expect.stringMatching(/part 2, 3 of 3 is missing/)]);
+    put("big/missing-00002-of-00003.gguf");
+    put("big/missing-00003-of-00003.gguf");
+    expect(await problem()).toEqual([]);
+  });
+});
