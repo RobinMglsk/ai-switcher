@@ -281,7 +281,8 @@ export class DownloadManager {
     try {
       await this.transfer(j, store, controller);
       this.finish(j, "done");
-      if (this.opts.onDone) j.dto.refresh = await this.opts.onDone({ ...j.dto }).catch((e) => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
+      const groupBusy = j.dto.group !== null && this.resolve(j.dto.group).some((m) => m !== j && (m.dto.status === "queued" || m.dto.status === "downloading"));
+      if (this.opts.onDone && !groupBusy) j.dto.refresh = await this.opts.onDone({ ...j.dto }).catch((e) => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
     } catch (e) {
       if (controller.signal.reason instanceof Cancelled) {
         if (j.discard) await rm(`${store.dir}/${j.dto.path}${PART_SUFFIX}`, { force: true });
