@@ -140,8 +140,8 @@ describe("load a preset", () => {
 
   it("does not start a benchmark while a preset is loading", async () => {
     docker.states.set("llama", "running");
-    docker.delayMs = 40;
-    const [l, b] = await Promise.all([load("qwen"), (async () => { await new Promise((r) => setTimeout(r, 10)); return app.inject({ method: "POST", url: "/api/models/presets/qwen/bench", headers: auth }); })()]);
+    docker.delayMs = 200;
+    const [l, b] = await Promise.all([load("qwen"), (async () => { while (!docker.calls.includes("restart:llama")) await new Promise((r) => setTimeout(r, 1)); return app.inject({ method: "POST", url: "/api/models/presets/qwen/bench", headers: auth }); })()]);
     expect(l.statusCode).toBe(200);
     expect(b.statusCode).toBe(409);
   });
