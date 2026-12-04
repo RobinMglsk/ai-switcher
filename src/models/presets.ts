@@ -3,8 +3,9 @@ import { join } from "node:path";
 import type { PresetsConfig } from "../config.js";
 import { AppError } from "../service.js";
 import { IniDocument, IniError } from "./ini.js";
-import { splitSiblings } from "./paths.js";
-import type { ModelStore } from "./store.js";
+import { parseSplit, splitSiblings } from "./paths.js";
+import type { ModelFile, ModelStore } from "./store.js";
+import { closestFile, isMmproj } from "./suggest.js";
 
 /** Keys whose value is a model file inside the llama container */
 export const PATH_KEYS = new Set(["model", "mmproj", "model-draft"]);
@@ -14,6 +15,16 @@ export interface PresetView {
   entries: Record<string, string>;
   /** Things that will make llama.cpp fail to load this preset */
   problems: string[];
+  /** One-click repairs for problems where the file is missing: the closest installed file */
+  fixes: PresetFix[];
+}
+
+export interface PresetFix {
+  key: string;
+  /** What the key points to now, as a path inside the llama container */
+  from: string;
+  /** The installed file to use instead, as a path inside the llama container */
+  to: string;
 }
 
 export interface PresetsState {
@@ -54,8 +65,21 @@ export class PresetService {
     }
   }
 
-  private async problemsFor(entries: Record<string, string>): Promise<string[]> {
+  /** Installed files a key could point to instead of a missing one: projectors for mmproj, everything else for the rest; of a split model only the first part */
+  private fixCandidates(key: string, files: ModelFile[]): string[] {
+    return files
+      .filter((f) => !f.partial && isMmproj(f.name) === (key === "mmproj") && (parseSplit(f.name)?.index ?? 1) === 1)
+      .map((f) => f.path);
+  }
+
+  private async problemsFor(entries: Record<string, string>, files: ModelFile[]): Promise<{ problems: string[]; fixes: PresetFix[] }> {
     const problems: string[] = [];
+    const fixes: PresetFix[] = [];
+    const suggest = (key: string, value: string) => {
+      const rel = this.toStorePath(value);
+      const to = closestFile(rel ?? value.split("/").pop()!, this.fixCandidates(key, files));
+      if (to !== null && to !== rel) fixes.push({ key, from: value, to: this.toContainerPath(to) });
+    };
     if (!entries.model) problems.push("no model set");
     for (const key of PATH_KEYS) {
       const value = entries[key];
@@ -63,8 +87,10 @@ export class PresetService {
       const rel = this.toStorePath(value);
       if (rel === null) {
         problems.push(`${key} is outside ${this.cfg.containerPrefix}`);
+        suggest(key, value);
       } else if (!(await this.store.exists(rel).catch(() => false))) {
         problems.push(`${key} file not found: ${value}`);
+        suggest(key, value);
       } else {
         // llama.cpp loads the other parts of a split model by name: a missing one fails at load time
         const siblings = splitSiblings(rel.split("/").pop()!);
@@ -74,7 +100,7 @@ export class PresetService {
         if (missing.length) problems.push(`${key} is a split model and part ${missing.join(", ")} of ${siblings!.length} is missing: download all parts`);
       }
     }
-    return problems;
+    return { problems, fixes };
   }
 
   isWritable(): Promise<boolean> {
@@ -85,12 +111,12 @@ export class PresetService {
     const doc = await this.read();
     const writable = await this.isWritable();
     const presets: PresetView[] = [];
+    const files = await this.store.list();
     for (const name of doc.sectionNames()) {
       if (name === "*") continue;
       const entries = doc.get(name) ?? {};
-      presets.push({ name, entries, problems: await this.problemsFor(entries) });
+      presets.push({ name, entries, ...(await this.problemsFor(entries, files)) });
     }
-    const files = await this.store.list();
     return {
       writable,
       service: this.cfg.service,

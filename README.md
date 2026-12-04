@@ -223,7 +223,8 @@ does the mounts for you when the paths exist on the server (`MODELS_DIR`, `COMFY
 | `GET /api/models/downloads` | Progress, speed, ETA, errors |
 | `DELETE /api/models/downloads/:id[?discard=true]` | Cancel (the partial file stays, unless `discard`) or dismiss a finished one |
 | `DELETE /api/models/files?store=&path=[&force=true]` | Delete a model file; 409 while a preset uses it |
-| `GET /api/models/presets` | Defaults, presets with problems, the model paths to choose from |
+| `GET /api/models/presets` | Defaults, presets with `problems` and `fixes` (for a missing file: the closest installed file, which the Models tab applies with "Use it"), the model paths to choose from |
+| `GET /api/models/presets/suggest?store=&path=[&repo=]` | Entries for a new preset from a downloaded file: model path (first part of a split model), a name, the largest context that fits in memory (at most 65536, never above the trained length) and the mmproj file next to it; with `repo`, lists a projector the repo has that is not downloaded yet. The "Create preset" button on a finished download uses it; permission `presets.read` |
 | `POST /api/models/presets` | `{"name": "x", "entries": {"model": "/models/..."}, "restart": false}` |
 | `PUT /api/models/presets/:name` | `{"entries": {...}, "restart": true}` replaces the keys of a preset (`*` edits the defaults) |
 | `DELETE /api/models/presets/:name[?restart=true]` | Remove a preset (the model file stays) |
@@ -234,7 +235,7 @@ does the mounts for you when the paths exist on the server (`MODELS_DIR`, `COMFY
 | `GET /api/models/loaded` | What llama.cpp has in memory now (router `/models` and `/props`, or a single-model server) with context sizes |
 | `GET /api/models/bench` | Results per preset (newest first, up to 10, with the settings and quantisation measured) and the running or last job |
 
-MCP tools: `list_models`, `search_huggingface`, `list_repo_files`, `download_model`, `get_downloads`, `cancel_download`, `delete_model`, `get_presets`, `get_loaded_model`, `inspect_model`, `load_preset`, `get_benchmarks`, `benchmark_preset`, `save_preset`, `create_preset`, `remove_preset`.
+MCP tools: `list_models`, `search_huggingface`, `list_repo_files`, `download_model`, `get_downloads`, `cancel_download`, `delete_model`, `get_presets`, `get_loaded_model`, `inspect_model`, `suggest_preset`, `load_preset`, `get_benchmarks`, `benchmark_preset`, `save_preset`, `create_preset`, `remove_preset`.
 
 **Benchmark.** Each preset card has a Benchmark button. It sends the same fixed prompt (about 90 tokens, 128 generated, temperature 0, prompt cache off) to
 llama.cpp with the preset name as `model`, once as a discarded warm-up (this loads the model, so it can take minutes) and three times measured, and stores the

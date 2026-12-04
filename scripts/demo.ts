@@ -214,7 +214,7 @@ const speed = Number(process.env.DEMO_DL_MBPS ?? 30);
 const demoFiles = (names: [string, number][]) => names.map(([path, size]) => ({ type: "file", path, size, lfs: { size } }));
 const demoRepos: Record<string, ReturnType<typeof demoFiles>> = {
   "unsloth/gpt-oss-120b-GGUF": demoFiles([["README.md", 3000], ["gpt-oss-120b-F16.gguf", 65_400_000_000], ["Q4_K_M/gpt-oss-120b-Q4_K_M-00001-of-00002.gguf", 30_000_000_000], ["Q4_K_M/gpt-oss-120b-Q4_K_M-00002-of-00002.gguf", 28_000_000_000], ["gpt-oss-120b-UD-Q2_K_XL-fast-00001-of-00003.gguf", 20_000_000_000], ["gpt-oss-120b-UD-Q2_K_XL-fast-00002-of-00003.gguf", 20_000_000_000], ["gpt-oss-120b-UD-Q2_K_XL-fast-00003-of-00003.gguf", 9_000_000_000]]),
-  "unsloth/Qwen3-8B-GGUF": demoFiles([["Qwen3-8B-Q4_K_M.gguf", 5_030_000_000], ["Qwen3-8B-Q8_0.gguf", 8_710_000_000]]),
+  "unsloth/Qwen3-8B-GGUF": demoFiles([["Qwen3-8B-Q4_K_M.gguf", 5_030_000_000], ["mmproj-Qwen3-8B-F16-fast.gguf", 800_000_000], ["Qwen3-8B-Q8_0.gguf", 8_710_000_000]]),
 };
 const fakeHf = http.createServer((req, res) => {
   const api = new URL(req.url ?? "", "http://x");

@@ -456,6 +456,11 @@ export function buildApp(opts: AppOptions): FastifyInstance {
       return models.inspect(store, path, { ctx });
     });
     app.get<{ Params: { name: string } }>("/api/models/presets/:name/fit", needs("presets.read"), async (req) => models.presetFit(req.params.name));
+    app.get<{ Querystring: { store?: string; path?: string; repo?: string } }>("/api/models/presets/suggest", needs("presets.read"), async (req) => {
+      const { store, path, repo } = req.query;
+      if (!store || !path) throw new AppError("store and path are required", 400);
+      return models.suggestPreset(store, path, repo || undefined);
+    });
     app.get("/api/models/presets", needs("presets.read"), async () => models.presetState());
     app.get("/api/models/bench", needs("presets.read"), async () => models.benchState());
     app.get("/api/models/loaded", needs("presets.read"), async () => models.loaded());

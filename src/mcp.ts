@@ -294,6 +294,18 @@ function registerModelTools(define: Define, models: ModelService): void {
   );
 
   define(
+    "suggest_preset",
+    {
+      description:
+        "Suggest the entries of a new llama.cpp preset for a model file (path inside the llama store): model path, the largest context size that fits in memory and the mmproj file next to it. Create it with create_preset. Pass repo to learn whether the Hugging Face repo has an mmproj file that is not downloaded yet.",
+      inputSchema: { store: z.string(), path: z.string(), repo: z.string().optional() },
+      annotations: { readOnlyHint: true },
+    },
+    "presets.read",
+    async ({ store, path, repo }) => models.suggestPreset(store, path, repo),
+  );
+
+  define(
     "inspect_model",
     {
       description:

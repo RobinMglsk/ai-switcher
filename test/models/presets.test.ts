@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ModelsConfig } from "../../src/config.js";
+import { llamaGguf } from "../helpers/gguf.js";
 import { ModelService } from "../../src/models/service.js";
 import { ServiceManager } from "../../src/service.js";
 import { FakeDocker, fakeSystem, testConfig } from "../helpers.js";
@@ -212,5 +213,79 @@ describe("split models", () => {
     put("big/missing-00002-of-00003.gguf");
     put("big/missing-00003-of-00003.gguf");
     expect(await problem()).toEqual([]);
+  });
+});
+
+describe("fixes for missing files", () => {
+  it("suggests the closest installed file, the projector only for mmproj, never a part other than the first", async () => {
+    put("big/missing-00001-of-00003.gguf.bak"); // not a model name: ignored
+    put("big/mising-00002-of-00003.gguf");
+    put("big/mising-00001-of-00003.gguf");
+    put("v/mmproj-v-f16.gguf");
+    put("v/vv.gguf");
+    await svc.savePreset("vision", { model: "/models/v/v.gguf", mmproj: "/models/v/mmproj-v.gguf" });
+    const st = await svc.presetState();
+    const by = Object.fromEntries(st.presets.map((p) => [p.name, p]));
+    expect(by.big!.fixes).toEqual([{ key: "model", from: "/models/big/missing-00001-of-00003.gguf", to: "/models/big/mising-00001-of-00003.gguf" }]);
+    expect(by.vision!.fixes).toEqual([{ key: "mmproj", from: "/models/v/mmproj-v.gguf", to: "/models/v/mmproj-v-f16.gguf" }]);
+    expect(by.qwen!.fixes).toEqual([]);
+  });
+
+  it("also fixes a path outside the model folder by its file name, and offers nothing when nothing looks alike", async () => {
+    writeFileSync(iniFile, INI.replace("model = /models/v/v.gguf\nmmproj = /elsewhere/mm.gguf", "model = /elsewhere/v.gguf"));
+    put("zzz/completely-unrelated-name.gguf");
+    const v = (await svc.presetState()).presets.find((p) => p.name === "vision")!;
+    expect(v.problems).toEqual(["model is outside /models"]);
+    expect(v.fixes).toEqual([{ key: "model", from: "/elsewhere/v.gguf", to: "/models/v/v.gguf" }]);
+    writeFileSync(iniFile, INI.replace("model = /models/v/v.gguf\nmmproj = /elsewhere/mm.gguf", "model = /models/qqqqqqqqqqqqqq.gguf"));
+    const w = (await svc.presetState()).presets.find((p) => p.name === "vision")!;
+    expect(w.problems).toHaveLength(1);
+    expect(w.fixes).toEqual([]);
+  });
+});
+
+describe("suggestPreset", () => {
+  const gguf = (rel: string, ctx = 8192) => {
+    mkdirSync(join(modelsDir, rel, ".."), { recursive: true });
+    writeFileSync(join(modelsDir, rel), llamaGguf({ ctx }));
+  };
+
+  it("fills in the model path, a name, the trained context and the mmproj next to it", async () => {
+    gguf("gemma/gemma-3-4b-it-Q4_K_M.gguf");
+    gguf("gemma/mmproj-F16.gguf");
+    gguf("gemma/mmproj-Q8_0.gguf");
+    const s = await svc.suggestPreset("llama", "gemma/gemma-3-4b-it-Q4_K_M.gguf");
+    expect(s.name).toBe("gemma-3-4b-it");
+    expect(s.entries).toEqual({ model: "/models/gemma/gemma-3-4b-it-Q4_K_M.gguf", mmproj: "/models/gemma/mmproj-F16.gguf", c: "8192" });
+    expect(s.ctx.trained).toBe(8192);
+    expect(s.mmproj.installed).toBe("gemma/mmproj-F16.gguf");
+  });
+
+  it("never asks for more context than the cap, even when the model was trained for more", async () => {
+    gguf("long/long-Q4_K_M.gguf", 1_000_000);
+    const s = await svc.suggestPreset("llama", "long/long-Q4_K_M.gguf");
+    expect(Number(s.entries.c)).toBeLessThanOrEqual(65536);
+    expect(s.entries.mmproj).toBeUndefined();
+  });
+
+  it("uses the first part of a split model, makes the name unique and falls back when the header is unreadable", async () => {
+    gguf("split/m-Q4_K_M-00001-of-00002.gguf");
+    gguf("split/m-Q4_K_M-00002-of-00002.gguf");
+    await svc.createPreset("m", { model: "/models/qwen/q8.gguf" });
+    const s = await svc.suggestPreset("llama", "split/m-Q4_K_M-00002-of-00002.gguf");
+    expect(s.entries.model).toBe("/models/split/m-Q4_K_M-00001-of-00002.gguf");
+    expect(s.name).toBe("m-2");
+    put("junk/junk.gguf"); // "x": no GGUF header
+    const j = await svc.suggestPreset("llama", "junk/junk.gguf");
+    expect(j.entries.c).toBe("8192");
+    expect(j.ctx.verdict).toBeNull();
+  });
+
+  it("refuses projectors, missing files and other stores", async () => {
+    put("v/mmproj-v.gguf");
+    await expect(svc.suggestPreset("llama", "v/mmproj-v.gguf")).rejects.toMatchObject({ statusCode: 400 });
+    await expect(svc.suggestPreset("llama", "v/nope.gguf")).rejects.toMatchObject({ statusCode: 404 });
+    await expect(svc.suggestPreset("other", "v/v.gguf")).rejects.toMatchObject({ statusCode: 400 });
+    await expect(svc.suggestPreset("llama", "../x.gguf")).rejects.toMatchObject({ statusCode: 400 });
   });
 });

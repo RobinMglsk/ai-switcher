@@ -6,11 +6,12 @@ import { BenchService, type BenchJob, type BenchState } from "./bench.js";
 import { readLoaded, requestLoad, type LoadedState } from "./loaded.js";
 import { assessFit, type Fit } from "./fit.js";
 import { inspectGguf, type GgufInfo } from "./gguf.js";
-import { realInside, resolveInside, safeSegments } from "./paths.js";
+import { parseSplit, realInside, resolveInside, safeSegments } from "./paths.js";
 import { DownloadManager, type DownloadJob, type DownloadRequest } from "./download.js";
 import { HfClient, type RepoFile, type RepoHit } from "./hf.js";
 import { PresetService, type PresetsState } from "./presets.js";
 import { ModelStore, type ModelFile, type Space } from "./store.js";
+import { ctxCandidates, FALLBACK_CTX, isMmproj, pickMmproj, presetNameFor } from "./suggest.js";
 
 export interface StoreView extends Space {
   id: string;
@@ -24,7 +25,7 @@ export interface StoreView extends Space {
 export interface Overview {
   stores: StoreView[];
   downloads: DownloadJob[];
-  presets: { enabled: boolean; writable: boolean; service: string | null; running: boolean };
+  presets: { enabled: boolean; writable: boolean; service: string | null; running: boolean; store: string | null };
   /** Whether a Hugging Face token is configured on the server (never the token itself) */
   hasToken: boolean;
 }
@@ -34,6 +35,16 @@ export interface ModelInfo {
   path: string;
   info: GgufInfo;
   fit: Fit;
+}
+
+/** A ready-to-create preset for a model file that was just downloaded */
+export interface PresetSuggestion {
+  name: string;
+  entries: Record<string, string>;
+  /** Why this context size: the trained length, and whether it fits in memory */
+  ctx: { value: number; trained: number | null; verdict: Fit["verdict"] | null; summary: string };
+  /** Projector found next to the model; when none is installed, the ones the repo offers (needs `repo`) */
+  mmproj: { installed: string | null; inRepo: { file: string; name: string; sizeBytes: number; folder: string | null }[] };
 }
 
 export interface PresetFit extends Partial<ModelInfo> {
@@ -159,7 +170,7 @@ export class ModelService {
     return {
       stores,
       downloads: this.downloads.list(),
-      presets: { enabled: this.presets !== undefined, writable, service: this.presets?.cfg.service ?? null, running },
+      presets: { enabled: this.presets !== undefined, writable, service: this.presets?.cfg.service ?? null, running, store: this.presets?.cfg.store ?? null },
       hasToken: this.token !== undefined,
     };
   }
@@ -247,6 +258,51 @@ export class ModelService {
     }
     const memory = await this.opts.manager.memory();
     return { store: storeId, path, info, fit: assessFit(info, memory, opts) };
+  }
+
+  /**
+   * What to put in a new preset for a downloaded model: the model path (first part of a split model), the largest
+   * context that fits in memory (at most MAX_SUGGESTED_CTX) and the mmproj file next to it. `repo` lets us tell the
+   * user when the repo has a projector that is not downloaded yet.
+   */
+  async suggestPreset(storeId: string, path: string, repo?: string): Promise<PresetSuggestion> {
+    const presets = this.requirePresets();
+    if (storeId !== presets.cfg.store) throw new AppError(`presets use the "${presets.cfg.store}" store`, 400);
+    const segs = safeSegments(path);
+    const split = parseSplit(segs.at(-1)!);
+    if (isMmproj(segs.at(-1)!)) throw new AppError("that file is a projector (mmproj): pick the model file", 400);
+    const first = split ? [...segs.slice(0, -1), `${split.prefix}-00001-of-${String(split.total).padStart(5, "0")}${split.ext}`].join("/") : path;
+    const store = this.store(storeId);
+    const files = (await store.list()).filter((f) => !f.partial);
+    if (!files.some((f) => f.path === first)) throw new AppError(`"${first}" does not exist in ${storeId}`, 404);
+
+    const dir = first.slice(0, first.lastIndexOf("/") + 1);
+    const taken = new Set((await presets.state()).presets.map((p) => p.name));
+    const installed = pickMmproj(files.filter((f) => isMmproj(f.name) && f.path.startsWith(dir) && !f.path.slice(dir.length).includes("/")).map((f) => f.path));
+
+    let ctx: PresetSuggestion["ctx"] = { value: FALLBACK_CTX, trained: null, verdict: null, summary: "the model header could not be read, using a safe default" };
+    try {
+      const { info } = await this.inspect(storeId, first);
+      const memory = await this.opts.manager.memory();
+      const options = ctxCandidates(info.contextLength);
+      const fits = options.map((value) => ({ value, fit: assessFit(info, memory, { ctx: value }) }));
+      const pick = fits.find((f) => f.fit.verdict === "fits") ?? fits.find((f) => f.fit.verdict === "fits-when-free") ?? fits.at(-1)!;
+      ctx = { value: pick.value, trained: info.contextLength, verdict: pick.fit.verdict, summary: pick.fit.summary };
+    } catch (e) {
+      if (!(e instanceof AppError)) ctx.summary = `${ctx.summary} (${e instanceof Error ? e.message : "unreadable"})`;
+    }
+
+    const inRepo: PresetSuggestion["mmproj"]["inRepo"] = [];
+    if (repo && !installed) {
+      const folder = dir && !dir.slice(0, -1).includes("/") ? dir.slice(0, -1) : null;
+      const found = await this.hf.files(repo, store.cfg.extensions).catch(() => [] as RepoFile[]);
+      for (const f of found) if (isMmproj(f.name)) inRepo.push({ file: f.file, name: f.name, sizeBytes: f.sizeBytes, folder });
+    }
+
+    const entries: Record<string, string> = { model: presets.toContainerPath(first) };
+    if (installed) entries.mmproj = presets.toContainerPath(installed);
+    entries.c = String(ctx.value);
+    return { name: presetNameFor(first.split("/").pop()!, taken), entries, ctx, mmproj: { installed, inRepo } };
   }
 
   /** Same for the model a preset points to, with the preset's context size and cache types. */
