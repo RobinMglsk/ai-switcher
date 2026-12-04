@@ -108,7 +108,7 @@ describe("overview", () => {
     expect(j.stores.map((s: { id: string }) => s.id)).toEqual(["llama", "comfy"]);
     expect(j.stores[0].files).toEqual([expect.objectContaining({ path: "qwen/q8.gguf", usedBy: ["qwen"], partial: false })]);
     expect(j.stores[0].freeBytes).toBeGreaterThan(0);
-    expect(j.presets).toEqual({ enabled: true, writable: true, service: "llama", running: false });
+    expect(j.presets).toEqual({ enabled: true, writable: true, store: "llama", service: "llama", running: false });
     expect(j.hasToken).toBe(false);
     expect(JSON.stringify(j)).not.toContain(dir); // no host paths leak
   });
@@ -240,6 +240,15 @@ describe("GGUF info and fit", () => {
       ini,
       `${INI}\n[big]\nmodel = /models/qwen/bf16.gguf\n\n[small]\nmodel = /models/qwen/q8.gguf\nc = 2048\ncache-type-k = q8_0\n\n[gone]\nmodel = /models/qwen/nope.gguf\n\n[text]\nmodel = /models/qwen/notes.txt\n`,
     );
+  });
+
+  it("suggests a preset for a downloaded file", async () => {
+    const r = await api("GET", "/api/models/presets/suggest?store=llama&path=qwen/q8.gguf");
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ name: "q8", entries: { model: "/models/qwen/q8.gguf", c: "8192" } });
+    expect((await api("GET", "/api/models/presets/suggest?store=llama")).statusCode).toBe(400);
+    expect((await api("GET", "/api/models/presets/suggest?store=llama&path=qwen/nope.gguf")).statusCode).toBe(404);
+    expect((await app.inject({ url: "/api/models/presets/suggest?store=llama&path=qwen/q8.gguf" })).statusCode).toBe(401);
   });
 
   it("reads the header and says it fits", async () => {

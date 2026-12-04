@@ -23,6 +23,8 @@ export function createModels({ api }) {
   let busy = false;
   let lastActive = new Set();
   let fits = {};
+  /** A suggested preset waiting in the "new preset" form (set by "Create preset" on a finished download) */
+  let draft = null;
   const openInfo = new Set();
 
   // ---- messages ----
@@ -271,6 +273,7 @@ export function createModels({ api }) {
         id: group,
         file: prefix,
         path: first.path.replace(/-\d{5}-of-\d{5}(\.[^.]+)$/, "$1"),
+        firstPath: first.path,
         status: current ? (current.status === "downloading" || done ? "downloading" : "queued") : failed ? "error" : done === sorted.length ? "done" : "cancelled",
         bytes: sorted.reduce((n, m) => n + m.bytes, 0),
         totalBytes: sizeKnown ? sorted.reduce((n, m) => n + m.totalBytes, 0) : null,
@@ -284,6 +287,21 @@ export function createModels({ api }) {
       };
     }
     return out;
+  }
+
+  const canPreset = (d) => d.status === "done" && overview?.presets.enabled && d.store === overview.presets.store && /\.gguf$/i.test(d.path) && !/mmproj/i.test(d.path);
+
+  /** Asks the server for model path, context size and mmproj, and fills the "new preset" form with them */
+  function startDraft(d) {
+    const params = new URLSearchParams({ store: d.store, path: d.firstPath ?? d.path, repo: d.repo });
+    return act("looking at the model to suggest a preset...", async () => {
+      draft = { ...(await api(`/api/models/presets/suggest?${params}`)), repo: d.repo };
+      renderPresets();
+      const form = $("presets").querySelector('form[aria-label="new preset"]');
+      form?.scrollIntoView({ block: "center", behavior: "smooth" });
+      $("np-name")?.focus({ preventScroll: true });
+      return `suggested preset "${draft.name}": check it below and press Create`;
+    });
   }
 
   function downloadCard(d) {
@@ -310,6 +328,7 @@ export function createModels({ api }) {
       el("div", { class: "actions" },
         live ? el("button", { type: "button", class: "btn btn-danger", onclick: () => act("cancelling...", async () => { await api(`/api/models/downloads/${d.id}`, "DELETE"); await pollDownloads(); return ""; }) }, "Cancel") : null,
         live ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => act("cancelling...", async () => { await api(`/api/models/downloads/${d.id}?discard=true`, "DELETE"); await pollDownloads(); await refreshAll(); return ""; }) }, "Cancel and discard") : null,
+        canPreset(d) ? el("button", { type: "button", class: "btn btn-primary", disabled: !presets?.writable, title: presets?.writable ? "" : "the preset file is read only", onclick: () => startDraft(d) }, "Create preset") : null,
         !live ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => act("", async () => { await api(`/api/models/downloads/${d.id}`, "DELETE"); await pollDownloads(); return ""; }) }, "Dismiss") : null));
   }
 
@@ -517,7 +536,7 @@ export function createModels({ api }) {
     return el("div", { class: "bench-line", "aria-label": `memory fit ${name}` }, el("span", { class: "label" }, "memory"), fitBadge(f.fit), el("span", {}, `${f.info.architecture ?? "?"} ${f.info.parameters ? fmtParams(f.info.parameters) : ""} ${f.info.quant ?? ""}`.replace(/\s+/g, " ").trim(), ` · ${f.fit.summary}`));
   }
 
-  function presetCard({ name, entries, problems }, { isDefaults = false } = {}) {
+  function presetCard({ name, entries, problems, fixes = [] }, { isDefaults = false } = {}) {
     const writable = presets.writable;
     const rows = el("div", { class: "kvs" });
     for (const k of keyOrder(entries)) kvRow(rows, k, entries[k], !(k === "model" && !isDefaults));
@@ -552,6 +571,13 @@ export function createModels({ api }) {
       el("div", { class: "card-head" }, el("h3", { class: isDefaults ? "card-title" : "card-title ident" }, isDefaults ? "defaults" : name, isDefaults ? el("span", { class: "host" }, "applies to every preset") : null, !isDefaults && isLoaded(name) ? el("span", { class: "badge ready" }, el("i", { class: "dot" }), "loaded") : null),
         problems.length ? el("span", { class: "badge failed" }, el("i", { class: "dot" }), `${problems.length} problem${problems.length > 1 ? "s" : ""}`) : el("span", { class: "badge ready" }, el("i", { class: "dot" }), "ok")),
       problems.length ? el("ul", { class: "problems" }, ...problems.map((p) => el("li", {}, p))) : null,
+      fixes.length ? el("div", { class: "fixes" }, ...fixes.map((f) => el("div", { class: "bench-line" },
+        el("span", {}, `closest installed file for ${f.key}: `, el("code", {}, f.to)),
+        el("button", { type: "button", class: "btn", disabled: !writable, "aria-label": `use ${f.to} for ${f.key} of ${name}`, onclick: () => act(`fixing ${name}...`, async () => {
+          await api(`/api/models/presets/${encodeURIComponent(name)}`, "PUT", { entries: { ...entries, [f.key]: f.to } });
+          await refreshAll();
+          return `${name}: ${f.key} now points to ${f.to}`;
+        }) }, "Use it")))) : null,
       isDefaults ? null : fitBlock(name),
       isDefaults ? null : benchBlock(name, entries),
       rows,
@@ -572,20 +598,42 @@ export function createModels({ api }) {
   function newPresetCard() {
     const name = el("input", { id: "np-name", type: "text", required: true, placeholder: "my-model", autocomplete: "off", maxlength: "64", pattern: "[A-Za-z0-9][A-Za-z0-9._\\-]*" });
     const model = el("input", { id: "np-model", type: "text", required: true, list: "model-paths", placeholder: `${presets.containerPrefix}/…/model.gguf`, autocomplete: "off", maxlength: "1000" });
+    const mmproj = el("input", { id: "np-mmproj", type: "text", list: "model-paths", placeholder: "only for models with image input", autocomplete: "off", maxlength: "1000" });
     const ctx = el("input", { id: "np-c", type: "text", inputmode: "numeric", placeholder: "context size, e.g. 32768", autocomplete: "off", maxlength: "10" });
+    if (draft) {
+      name.value = draft.name;
+      model.value = draft.entries.model;
+      mmproj.value = draft.entries.mmproj ?? "";
+      ctx.value = draft.entries.c ?? "";
+    }
     const form = el("form", { class: "card preset new", "aria-label": "new preset" },
-      el("div", { class: "card-head" }, el("h3", { class: "card-title" }, "new preset")),
+      el("div", { class: "card-head" }, el("h3", { class: "card-title" }, "new preset"),
+        draft ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => { draft = null; renderPresets(); } }, "Clear suggestion") : null),
+      draft ? el("div", { class: "bench-line", "aria-label": "suggestion" }, el("span", { class: "label" }, "context"),
+        draft.ctx.verdict ? fitBadge({ verdict: draft.ctx.verdict, summary: draft.ctx.summary }) : null,
+        el("span", {}, `${draft.ctx.value.toLocaleString()} tokens${draft.ctx.trained ? ` of ${draft.ctx.trained.toLocaleString()} trained` : ""} · ${draft.ctx.summary}`)) : null,
+      draft && !draft.mmproj.installed && draft.mmproj.inRepo.length ? el("div", { class: "bench-line", "aria-label": "mmproj in repo" },
+        el("span", { class: "label" }, "mmproj"),
+        el("span", {}, `${draft.repo} has a projector that is not downloaded: `),
+        ...draft.mmproj.inRepo.slice(0, 3).map((m) => el("button", { type: "button", class: "btn", disabled: !m.folder, title: m.folder ? "" : "the model is not in its own folder", onclick: () => act(`downloading ${m.name}...`, async () => {
+          await api("/api/models/downloads", "POST", { store: overview.presets.store, folder: m.folder, repo: draft.repo, file: m.file });
+          await pollDownloads();
+          return `downloading ${m.name}; press Create preset on it again when it is done to pick it up`;
+        }) }, `Download ${m.name.split("/").pop()} (${fmtBytes(m.sizeBytes)})`))) : null,
       el("div", { class: "form-grid" },
         el("div", { class: "field" }, el("label", { class: "label", for: "np-name" }, "name"), name),
         el("div", { class: "field wide" }, el("label", { class: "label", for: "np-model" }, "model file"), model),
+        el("div", { class: "field wide" }, el("label", { class: "label", for: "np-mmproj" }, "mmproj file (optional)"), mmproj),
         el("div", { class: "field" }, el("label", { class: "label", for: "np-c" }, "context (optional)"), ctx),
         el("div", { class: "field" }, el("button", { type: "submit", class: "btn btn-primary", disabled: !presets.writable }, "Create"))));
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       const entries = { model: model.value.trim(), "load-on-startup": "false" };
+      if (mmproj.value.trim()) entries.mmproj = mmproj.value.trim();
       if (ctx.value.trim()) entries.c = ctx.value.trim();
       act(`creating ${name.value}...`, async () => {
         await api("/api/models/presets", "POST", { name: name.value.trim(), entries });
+        draft = null;
         await refreshAll();
         return `created ${name.value}`;
       });
@@ -649,6 +697,7 @@ export function createModels({ api }) {
       bench = { results: {}, job: null };
       loaded = null;
       fits = {};
+      draft = null;
       openInfo.clear();
       Object.assign(hf, { query: "", hits: null, repo: "", files: null, loading: "", error: "" });
       for (const id of ["storage", "downloads", "installed", "presets", "dl-form", "hf-form", "hf-browser", "model-paths"]) $(id)?.replaceChildren();
