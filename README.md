@@ -195,6 +195,7 @@ of both stores, and edits the llama.cpp presets.
 - **Installed** shows every model file with its size, the presets that use it, unfinished downloads and Hugging Face cache links. Deleting
   takes two clicks, and a model that a preset still uses needs "Delete anyway". Deleting a cache link also removes the blob it points to,
   unless another link still uses it.
+- **Unused** lists the files nothing refers to: not named by a preset, not mentioned in a saved ComfyUI workflow. Biggest first, with the space you would free; deleting stays behind step-up. For a ComfyUI store set `workflows` on the store to the folder(s) with the saved workflow JSON files (in ComfyUI: `user/default/workflows`, mounted into the ai-switch container); without it that store is not checked, because every file would look unused. A split GGUF counts as used when any part is. Matching is by file name, so a file with the same name as one in a workflow counts as used. API: `GET /api/models/unused`, MCP tool `list_unused_models`.
 - **Presets** edit `models.ini` for llama.cpp: the `[*]` defaults and one section per model, with a list of problems (for example a model
   file that does not exist). Saving keeps every comment and every line you did not touch, writes a backup first, and can restart llama.cpp
   (only if it is running) so the change applies.
@@ -222,6 +223,7 @@ does the mounts for you when the paths exist on the server (`MODELS_DIR`, `COMFY
 | `POST /api/models/downloads` | `{"store": "comfy", "folder": "loras", "repo": "owner/name", "file": "x.safetensors", "revision": "main"}`, answers 202 with the job |
 | `GET /api/models/downloads` | Progress, speed, ETA, errors |
 | `DELETE /api/models/downloads/:id[?discard=true]` | Cancel (the partial file stays, unless `discard`) or dismiss a finished one |
+| `GET /api/models/unused` | Files no preset and no saved workflow uses, biggest first, per store, with the space deleting them frees |
 | `DELETE /api/models/files?store=&path=[&force=true]` | Delete a model file; 409 while a preset uses it |
 | `GET /api/models/presets` | Defaults, presets with problems, the model paths to choose from |
 | `POST /api/models/presets` | `{"name": "x", "entries": {"model": "/models/..."}, "restart": false}` |

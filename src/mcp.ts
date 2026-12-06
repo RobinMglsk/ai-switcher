@@ -269,6 +269,28 @@ function registerModelTools(define: Define, models: ModelService): void {
   );
 
   define(
+    "list_unused_models",
+    {
+      description: "List model files that no llama.cpp preset and no saved ComfyUI workflow uses, biggest first, with the disk space deleting them would free. Stores without presets or a workflow folder are not checked. Deleting needs the delete permission and step-up.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    "models.read",
+    async () => {
+      const u = await models.unused();
+      return {
+        freeable_gib: gib(u.freeableBytes),
+        stores: u.stores.map((s) => ({
+          id: s.id,
+          checked_against: s.checkedAgainst,
+          freeable_gib: gib(s.freeableBytes),
+          files: s.files.map((f) => ({ path: f.path, paths: f.paths, size_gib: gib(f.sizeBytes), modified_at: f.modifiedAt })),
+        })),
+      };
+    },
+  );
+
+  define(
     "delete_model",
     {
       description: "Permanently delete a model file (or unfinished download). Refuses when a llama.cpp preset still uses it unless force is true.",

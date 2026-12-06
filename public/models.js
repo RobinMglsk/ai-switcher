@@ -23,6 +23,7 @@ export function createModels({ api }) {
   let busy = false;
   let lastActive = new Set();
   let fits = {};
+  let unused = null;
   const openInfo = new Set();
 
   // ---- messages ----
@@ -50,6 +51,7 @@ export function createModels({ api }) {
   // ---- data ----
   async function refreshAll() {
     overview = await api("/api/models");
+    unused = await api("/api/models/unused").catch((e) => { if (e.message === "auth") throw e; return null; });
     presetsError = "";
     presets = null;
     if (overview.presets.enabled) {
@@ -409,6 +411,41 @@ export function createModels({ api }) {
     }));
   }
 
+  // ---- unused ----
+  function renderUnused() {
+    const section = $("unused-section");
+    section.hidden = !unused;
+    if (!unused) return;
+    $("unused-note").textContent = unused.freeableBytes ? `${fmtGiB(unused.freeableBytes)} you can free` : "";
+    $("unused").replaceChildren(...unused.stores.map((s) => {
+      const storeLabel = overview.stores.find((x) => x.id === s.id)?.label ?? s.label;
+      if (!s.checkedAgainst.length) {
+        return el("div", { class: "store" }, el("h3", { class: "store-title" }, storeLabel),
+          el("p", { class: "desc" }, "Nothing to check these files against: this folder has no presets and no workflow folder is configured."));
+      }
+      const what = s.checkedAgainst.map((c) => (c === "presets" ? "presets" : `${s.workflows} saved workflows`)).join(" and ");
+      const rows = s.files.map((f) => el("tr", {},
+        el("td", { class: "path" }, f.path, f.paths.length > 1 ? el("span", { class: "tag" }, `${f.paths.length} parts`) : null),
+        el("td", { class: "num" }, fmtBytes(f.sizeBytes)),
+        el("td", { class: "num" }, fmtWhen(f.modifiedAt)),
+        el("td", { class: "act" }, confirmButton({
+          label: "Delete",
+          confirmLabel: "Confirm",
+          onConfirm: () => act(`deleting ${f.path}...`, async () => {
+            for (const p of f.paths) await api(`/api/models/files?store=${encodeURIComponent(s.id)}&path=${encodeURIComponent(p)}`, "DELETE");
+            await refreshAll();
+            return `deleted ${f.path}, freed ${fmtBytes(f.sizeBytes)}`;
+          }),
+        }))));
+      return el("div", { class: "store" },
+        el("h3", { class: "store-title" }, storeLabel, el("span", { class: "comment-inline" }, s.files.length ? `${fmtGiB(s.freeableBytes)} free to gain, ${fmtGiB(s.diskFreeBytes)} free now` : "")),
+        el("p", { class: "desc" }, `Not used by ${what}.`),
+        s.files.length
+          ? el("table", { class: "table", "aria-label": `Unused ${storeLabel} models` }, el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "file"), el("th", { scope: "col", class: "num" }, "size"), el("th", { scope: "col", class: "num" }, "changed"), el("th", { scope: "col" }, el("span", { class: "sr-only" }, "actions")))), el("tbody", {}, ...rows))
+          : el("p", { class: "desc" }, "Every file is in use."));
+    }));
+  }
+
   // ---- benchmarks ----
   const fmtTps = (v) => (v >= 100 ? v.toFixed(0) : v.toFixed(1));
   const fmtWhen = (iso) => new Date(iso).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
@@ -614,6 +651,7 @@ export function createModels({ api }) {
     renderHfBrowser();
     renderDownloads();
     renderInstalled();
+    renderUnused();
     renderPresets();
   }
 

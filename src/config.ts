@@ -30,6 +30,8 @@ const storeSchema = z.object({
   folders: z.array(z.string().regex(/^[A-Za-z0-9._-]+$/)).optional(),
   /** Container that uses this store, shown next to the models */
   service: z.string().optional(),
+  /** Folders with saved ComfyUI workflows (JSON), as seen inside the ai-switch container. Files they name count as used */
+  workflows: z.array(absolute).optional(),
 });
 
 const presetsSchema = z.object({
