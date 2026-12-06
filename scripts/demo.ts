@@ -168,8 +168,13 @@ const FILES: [string, number][] = [
   ["comfy/text_encoders/qwen_3_4b.safetensors", 8.0],
   ["comfy/vae/ae.safetensors", 0.33],
   ["comfy/unet/qwen-image-edit-2511-Q6_K.gguf", 17.9],
+  ["comfy/diffusion_models/qwen_image_edit_2511_bf16.safetensors", 40.9],
+  ["llama/old-experiments/Llama-3-70B-Q4_K_M.gguf", 42.5],
 ];
 for (const [rel, gib] of FILES) sparse(rel, gib);
+// saved ComfyUI workflows: the Unused list reads them
+mkdirSync(join(dataDir, "workflows"), { recursive: true });
+writeFileSync(join(dataDir, "workflows/image.json"), JSON.stringify({ nodes: [{ type: "UNETLoader", widgets_values: ["z_image_turbo_bf16.safetensors"] }, { type: "VAELoader", widgets_values: ["ae.safetensors"] }, { type: "UNETLoader", widgets_values: ["qwen-image-edit-2511-Q6_K.gguf"] }, { type: "CLIPLoader", widgets_values: ["qwen_3_4b.safetensors"] }, { type: "UNETLoader", widgets_values: ["acestep_v1.5_turbo.safetensors"] }] }));
 writeFileSync(join(dataDir, "llama/qwen3.8-27b/Qwen3.8-27B-Q8_0.gguf.part"), "");
 const presetFile = join(dataDir, "models.ini");
 writeFileSync(presetFile, `[*]
@@ -240,7 +245,7 @@ const modelsConfig = {
   stores: [
     { id: "llama", label: "llama.cpp", dir: join(dataDir, "llama"), extensions: [".gguf"], service: "llama" },
     {
-      id: "comfy", label: "ComfyUI", dir: join(dataDir, "comfy"), service: "comfy",
+      id: "comfy", label: "ComfyUI", dir: join(dataDir, "comfy"), service: "comfy", workflows: [join(dataDir, "workflows")],
       extensions: [".safetensors", ".gguf", ".ckpt", ".pt", ".pth", ".bin"],
       folders: ["checkpoints", "diffusion_models", "unet", "text_encoders", "vae", "loras", "controlnet", "upscale_models"],
     },

@@ -9,6 +9,7 @@ import { inspectGguf, type GgufInfo } from "./gguf.js";
 import { realInside, resolveInside, safeSegments } from "./paths.js";
 import { DownloadManager, type DownloadJob, type DownloadRequest } from "./download.js";
 import { HfClient, type RepoFile, type RepoHit } from "./hf.js";
+import { findUnused, workflowRefs, type UnusedFile } from "./unused.js";
 import { PresetService, type PresetsState } from "./presets.js";
 import { ModelStore, type ModelFile, type Space } from "./store.js";
 
@@ -27,6 +28,23 @@ export interface Overview {
   presets: { enabled: boolean; writable: boolean; service: string | null; running: boolean };
   /** Whether a Hugging Face token is configured on the server (never the token itself) */
   hasToken: boolean;
+}
+
+export interface UnusedStore {
+  id: string;
+  label: string;
+  /** What decides "unused" here: presets, workflows, both, or nothing (then no file is listed) */
+  checkedAgainst: ("presets" | "workflows")[];
+  /** Workflow files read */
+  workflows: number;
+  files: UnusedFile[];
+  freeableBytes: number;
+  diskFreeBytes: number;
+}
+
+export interface UnusedModels {
+  stores: UnusedStore[];
+  freeableBytes: number;
 }
 
 export interface ModelInfo {
@@ -162,6 +180,33 @@ export class ModelService {
       presets: { enabled: this.presets !== undefined, writable, service: this.presets?.cfg.service ?? null, running },
       hasToken: this.token !== undefined,
     };
+  }
+
+  /** Model files no preset and no saved workflow refers to, biggest first, with the space deleting them would free */
+  async unused(): Promise<UnusedModels> {
+    const presetStore = this.presets ? this.opts.config.presets?.store : undefined;
+    const presetUsed = this.presets ? new Set((await this.presets.usage()).keys()) : null;
+    const stores: UnusedStore[] = [];
+    for (const s of this.stores.values()) {
+      const checkedAgainst: UnusedStore["checkedAgainst"] = [];
+      const usePresets = presetUsed !== null && s.id === presetStore;
+      if (usePresets) checkedAgainst.push("presets");
+      const dirs = s.cfg.workflows ?? [];
+      if (dirs.length) checkedAgainst.push("workflows");
+      const refs = dirs.length ? await workflowRefs(dirs) : null;
+      const [all, space] = await Promise.all([checkedAgainst.length ? s.list() : [], s.space()]);
+      const files = checkedAgainst.length ? findUnused(all, usePresets ? presetUsed : null, refs?.names ?? null) : [];
+      stores.push({
+        id: s.id,
+        label: s.cfg.label,
+        checkedAgainst,
+        workflows: refs?.workflows ?? 0,
+        files,
+        freeableBytes: files.reduce((n, f) => n + f.sizeBytes, 0),
+        diskFreeBytes: space.freeBytes,
+      });
+    }
+    return { stores, freeableBytes: stores.reduce((n, s) => n + s.freeableBytes, 0) };
   }
 
   searchRepos(query: string, opts: { gguf?: boolean } = {}): Promise<RepoHit[]> {

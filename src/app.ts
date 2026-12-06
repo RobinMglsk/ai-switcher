@@ -422,6 +422,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   if (models) {
     app.get("/api/models", needs("models.read"), async () => models.overview());
 
+    app.get("/api/models/unused", needs("models.read"), async () => models.unused());
     app.get<{ Querystring: { q?: string; gguf?: string } }>("/api/models/hf/search", needs("models.read"), async (req) => ({
       results: await models.searchRepos(req.query.q ?? "", { gguf: req.query.gguf !== "false" }),
     }));
