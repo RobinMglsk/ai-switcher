@@ -24,6 +24,7 @@ export interface StoreView extends Space {
 export interface Overview {
   stores: StoreView[];
   downloads: DownloadJob[];
+  speedLimitBps: number | null;
   presets: { enabled: boolean; writable: boolean; service: string | null; running: boolean };
   /** Whether a Hugging Face token is configured on the server (never the token itself) */
   hasToken: boolean;
@@ -71,6 +72,8 @@ export interface ModelServiceOptions {
 export class ModelService {
   readonly stores: Map<string, ModelStore>;
   readonly downloads: DownloadManager;
+  /** Settles once unfinished downloads from a previous run are listed again */
+  readonly ready: Promise<void>;
   readonly hf: HfClient;
   readonly presets: PresetService | undefined;
   readonly bench: BenchService | undefined;
@@ -92,7 +95,10 @@ export class ModelService {
       fetchFn: opts.fetchFn,
       stallMs: opts.stallMs,
       onDone: (job) => this.refreshAfter(job),
+      speedLimitBps: config.download.speedLimitMiBps ? config.download.speedLimitMiBps * 1024 ** 2 : null,
+      stateFile: config.download.stateFile ?? (config.presets?.backupDir ? `${dirname(config.presets.backupDir)}/downloads.json` : undefined),
     });
+    this.ready = this.downloads.restore().then(() => undefined, () => undefined);
     this.hf = new HfClient({
       hosts: config.download.hosts,
       getToken: () => this.token,
@@ -135,6 +141,7 @@ export class ModelService {
   }
 
   async overview(): Promise<Overview> {
+    await this.ready;
     const usage = (await this.presets?.usage()) ?? new Map<string, string[]>();
     const stores: StoreView[] = [];
     for (const s of this.stores.values()) {
@@ -159,6 +166,7 @@ export class ModelService {
     return {
       stores,
       downloads: this.downloads.list(),
+      speedLimitBps: this.downloads.speedLimit,
       presets: { enabled: this.presets !== undefined, writable, service: this.presets?.cfg.service ?? null, running },
       hasToken: this.token !== undefined,
     };

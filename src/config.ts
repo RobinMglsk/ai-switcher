@@ -56,6 +56,10 @@ const modelsSchema = z.object({
       minFreeGiB: z.number().min(0).default(20),
       /** Name of the environment variable that holds an optional Hugging Face token (gated repos) */
       tokenEnv: z.string().default("HF_TOKEN"),
+      /** Initial limit for all downloads together, in MiB/s (changeable in the UI, which is then remembered) */
+      speedLimitMiBps: z.number().positive().optional(),
+      /** Where the limit chosen in the UI is kept. Defaults to downloads.json next to the backup folder */
+      stateFile: absolute.optional(),
     })
     .default({ hosts: ["huggingface.co", "hf.co"], minFreeGiB: 20, tokenEnv: "HF_TOKEN" }),
 });

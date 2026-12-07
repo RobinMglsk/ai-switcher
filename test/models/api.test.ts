@@ -86,6 +86,7 @@ describe("auth", () => {
   it("protects every model route", async () => {
     for (const [method, url] of [
       ["GET", "/api/models"], ["POST", "/api/models/downloads"], ["GET", "/api/models/downloads"], ["DELETE", "/api/models/downloads/x"],
+      ["PUT", "/api/models/downloads/limit"], ["POST", "/api/models/downloads/x/pause"], ["POST", "/api/models/downloads/x/resume"], ["POST", "/api/models/downloads/x/move"],
       ["DELETE", "/api/models/files?store=llama&path=a.gguf"], ["GET", "/api/models/presets"], ["POST", "/api/models/presets"],
       ["PUT", "/api/models/presets/qwen"], ["DELETE", "/api/models/presets/qwen"],
     ] as const) {
@@ -115,6 +116,32 @@ describe("overview", () => {
 });
 
 describe("downloads", () => {
+  it("pauses, reorders, resumes and limits through the API", async () => {
+    const slow = new Promise<Response>(() => undefined); // never answers: the first download stays "running"
+    fetchHook = () => slow;
+    const post = (p: string, b?: unknown) => api("POST", p, b);
+    const a1 = (await post("/api/models/downloads", { store: "comfy", folder: "vae", repo: "o/r", file: "a.safetensors" })).json();
+    const b1 = (await post("/api/models/downloads", { store: "comfy", folder: "vae", repo: "o/r", file: "b.safetensors" })).json();
+    const c1 = (await post("/api/models/downloads", { store: "comfy", folder: "vae", repo: "o/r", file: "c.safetensors" })).json();
+    expect((await post(`/api/models/downloads/${c1.id}/move`, { to: "top" })).statusCode).toBe(200);
+    expect((await post(`/api/models/downloads/${c1.id}/move`, { to: "sideways" })).statusCode).toBe(400);
+    const list = () => api("GET", "/api/models/downloads").then((r) => r.json());
+    expect((await list()).downloads.map((d: { id: string; queuePosition: number | null }) => [d.id, d.queuePosition])).toEqual([[a1.id, null], [c1.id, 1], [b1.id, 2]]);
+    expect((await post(`/api/models/downloads/${b1.id}/pause`)).json().status).toBe("paused");
+    expect((await post(`/api/models/downloads/${b1.id}/pause`)).statusCode).toBe(409);
+    expect((await post(`/api/models/downloads/${b1.id}/resume`)).json().status).toBe("queued");
+    expect((await post("/api/models/downloads/nope/pause")).statusCode).toBe(404);
+
+    expect((await api("PUT", "/api/models/downloads/limit", { bytesPerSec: 2 * 1024 ** 2 })).json()).toEqual({ speedLimitBps: 2 * 1024 ** 2 });
+    expect((await list()).speedLimitBps).toBe(2 * 1024 ** 2);
+    expect((await api("GET", "/api/models")).json().speedLimitBps).toBe(2 * 1024 ** 2);
+    expect((await api("PUT", "/api/models/downloads/limit", { bytesPerSec: 5 })).statusCode).toBe(400);
+    expect((await api("PUT", "/api/models/downloads/limit", { bytesPerSec: null })).json()).toEqual({ speedLimitBps: null });
+    expect((await api("PUT", "/api/models/downloads/limit", {})).statusCode).toBe(400);
+    for (const j of [a1, b1, c1]) await api("DELETE", `/api/models/downloads/${j.id}?discard=true`);
+    expect(JSON.stringify((await list()).downloads.map((d: { status: string }) => d.status))).not.toContain("paused");
+  });
+
   it("rejects malformed bodies", async () => {
     for (const body of [{}, { store: "comfy" }, { store: "comfy", repo: "a/b", file: "x.safetensors", extra: 1 }, { store: 5, repo: "a/b", file: "x" }]) {
       expect((await api("POST", "/api/models/downloads", body)).statusCode, JSON.stringify(body)).toBe(400);
