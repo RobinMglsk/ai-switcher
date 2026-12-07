@@ -25,6 +25,8 @@ export interface TokenInfo {
   lastUsedAt: number | null;
   lastUsedIp: string | null;
   revokedAt: number | null;
+  /** set while the owner has paused the token: it is refused, but can be switched on again */
+  disabledAt: number | null;
 }
 
 interface Row {
@@ -38,6 +40,7 @@ interface Row {
   last_used_at: number | null;
   last_used_ip: string | null;
   revoked_at: number | null;
+  disabled_at: number | null;
   username: string;
   role: Role;
   disabled: number;
@@ -45,7 +48,7 @@ interface Row {
 
 const toInfo = (r: Row): TokenInfo => ({
   id: r.id, userId: r.user_id, owner: r.username, name: r.name, scopes: JSON.parse(r.scopes) as string[],
-  createdAt: r.created_at, expiresAt: r.expires_at, lastUsedAt: r.last_used_at, lastUsedIp: r.last_used_ip, revokedAt: r.revoked_at,
+  createdAt: r.created_at, expiresAt: r.expires_at, lastUsedAt: r.last_used_at, lastUsedIp: r.last_used_ip, revokedAt: r.revoked_at, disabledAt: r.disabled_at,
 });
 
 const SELECT = "SELECT t.*, u.username, u.role, u.disabled FROM api_tokens t JOIN users u ON u.id = t.user_id";
@@ -100,6 +103,14 @@ export class TokenStore {
     return this.db.run("UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", this.now(), id).changes === 1;
   }
 
+  /** Pause (true) or resume (false) a token that is not revoked; false when nothing changed. */
+  setDisabled(id: number, disabled: boolean): boolean {
+    const sql = disabled
+      ? "UPDATE api_tokens SET disabled_at = ? WHERE id = ? AND revoked_at IS NULL AND disabled_at IS NULL"
+      : "UPDATE api_tokens SET disabled_at = NULL WHERE id = ? AND revoked_at IS NULL AND disabled_at IS NOT NULL";
+    return (disabled ? this.db.run(sql, this.now(), id) : this.db.run(sql, id)).changes === 1;
+  }
+
   /** The live token for a presented value, or the reason it is not valid. */
   verify(token: string, ip: string | null): { ok: true; info: TokenInfo; role: Role } | { ok: false; reason: string } {
     const parsed = parseToken(token);
@@ -109,6 +120,7 @@ export class TokenStore {
     const matches = safeEqual(sha256Hex(parsed.secret), r?.secret_hash ?? "0".repeat(64));
     if (!r || !matches) return { ok: false, reason: "unknown_token" };
     if (r.revoked_at !== null) return { ok: false, reason: "revoked" };
+    if (r.disabled_at !== null) return { ok: false, reason: "disabled" };
     if (r.expires_at <= this.now()) return { ok: false, reason: "expired" };
     if (r.disabled === 1) return { ok: false, reason: "user_disabled" };
     const t = this.now();
@@ -181,6 +193,17 @@ export class TokenService {
     this.tokens.revoke(id);
     this.audit.record({
       actor: { kind: actor.kind, id: actor.userId === null ? null : String(actor.userId), name: actor.name }, ...meta, action: "token.revoked", target: `${info.owner}:${info.name}`, outcome: "allowed", detail: { tokenId: id },
+    });
+  }
+
+  /** Switch a token off (it answers 401) or on again, without losing it. Same ownership rule as revoke. */
+  setDisabled(actor: { userId: number | null; name: string; kind: string; admin: boolean }, id: number, disabled: boolean, meta: RequestMeta): void {
+    const info = this.tokens.get(id);
+    if (!info || info.revokedAt !== null || (!actor.admin && info.userId !== actor.userId)) throw new AppError("no such token", 404);
+    if ((info.disabledAt !== null) === disabled) return; // already in that state
+    this.tokens.setDisabled(id, disabled);
+    this.audit.record({
+      actor: { kind: actor.kind, id: actor.userId === null ? null : String(actor.userId), name: actor.name }, ...meta, action: disabled ? "token.disabled" : "token.enabled", target: `${info.owner}:${info.name}`, outcome: "allowed", detail: { tokenId: id },
     });
   }
 }

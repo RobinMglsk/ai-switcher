@@ -99,7 +99,8 @@ export function createAccount({ ctx }) {
       await load();
     })(); });
     blocks.push(section("API tokens", "for scripts and curl",
-      ...tokens.map((t) => row(el("span", {}, el("strong", {}, t.name), ` · ${t.scopes.map((s) => s.replace("ai-switch:", "")).join(", ")} · expires ${fmtTime(t.expiresAt)} · used ${fmtAgo(t.lastUsedAt)}${t.lastUsedIp ? ` from ${t.lastUsedIp}` : ""}`),
+      ...tokens.map((t) => row(el("span", {}, el("strong", {}, t.name), t.disabledAt ? " (disabled)" : "", ` · ${t.scopes.map((s) => s.replace("ai-switch:", "")).join(", ")} · expires ${fmtTime(t.expiresAt)} · used ${fmtAgo(t.lastUsedAt)}${t.lastUsedIp ? ` from ${t.lastUsedIp}` : ""}`),
+        el("button", { type: "button", class: "btn", onclick: act(async () => { await ctx.api(`/api/account/tokens/${t.id}/${t.disabledAt ? "enable" : "disable"}`, "POST"); await load(); }) }, t.disabledAt ? "Enable" : "Disable"),
         confirmButton({ label: "Revoke", confirmLabel: "Really revoke?", onConfirm: act(async () => { await ctx.api(`/api/account/tokens/${t.id}`, "DELETE"); await load(); }) }))),
       tokens.length === 0 ? el("p", { class: "note" }, "No tokens.") : "", tform));
 

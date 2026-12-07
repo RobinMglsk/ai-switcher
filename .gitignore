@@ -6,3 +6,4 @@ tls/
 *.key
 *.db
 *.db-*
+.claude/tmp/

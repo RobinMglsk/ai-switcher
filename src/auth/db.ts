@@ -192,6 +192,11 @@ export const MIGRATIONS: Migration[] = [
       created_at INTEGER NOT NULL
     ) STRICT;`,
   },
+  {
+    version: 7,
+    name: "api_tokens_disabled",
+    sql: `ALTER TABLE api_tokens ADD COLUMN disabled_at INTEGER;`,
+  },
 ];
 
 export type Row = Record<string, unknown>;

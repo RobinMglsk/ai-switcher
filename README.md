@@ -104,7 +104,7 @@ Every sign-in, failure, denial and change is written to an append-only, **hash-c
 
 ### API tokens
 
-For scripts and curl. **Account, API tokens** creates one: a name, scopes `ai-switch:read`, `ai-switch:operate`, `ai-switch:delete` (a token can only *narrow* what its owner's role allows), and an expiry (90 days by default, one year at most). The token (`aisw_...`) is shown once; only a hash is stored. Last use is listed and a token can be revoked at any time. It stops working when its owner is disabled or reset.
+For scripts and curl. **Account, API tokens** creates one: a name, scopes `ai-switch:read`, `ai-switch:operate`, `ai-switch:delete` (a token can only *narrow* what its owner's role allows), and an expiry (90 days by default, one year at most). The token (`aisw_...`) is shown once; only a hash is stored. Last use is listed and a token can be disabled (refused with 401 until you enable it again) or revoked for good at any time. It stops working when its owner is disabled or reset.
 
 ### Connect MCP clients with OAuth
 

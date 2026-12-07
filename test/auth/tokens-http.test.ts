@@ -142,6 +142,27 @@ describe("API tokens", () => {
     expect((await req({ url: "/api/account/tokens", cookie: root.cookie })).json().tokens).toEqual([]);
   });
 
+  it("can be disabled and enabled again, by its owner or an admin", async () => {
+    const { token, info } = (await create(anna, { name: "a", scopes: ["ai-switch:read"] })).json();
+    const post = (p: Person, url: string) => req({ method: "POST", url, cookie: p.cookie });
+    expect((await bearer(token)).statusCode).toBe(200);
+    expect((await post(root, `/api/account/tokens/${info.id}/disable`)).statusCode).toBe(404); // not root's token
+    expect((await post(anna, `/api/account/tokens/${info.id}/disable`)).statusCode).toBe(200);
+    const refused = await bearer(token);
+    expect(refused.statusCode).toBe(401);
+    const [listed] = (await req({ url: "/api/account/tokens", cookie: anna.cookie })).json().tokens;
+    expect(listed.disabledAt).toBe(Date.now());
+    await post(anna, `/api/account/tokens/${info.id}/disable`); // again: no second audit event
+    expect((await post(anna, `/api/account/tokens/${info.id}/enable`)).statusCode).toBe(200);
+    expect((await bearer(token)).statusCode).toBe(200);
+    expect((await post(anna, `/api/tokens/${info.id}/disable`)).statusCode).toBe(403);
+    expect((await post(root, `/api/tokens/${info.id}/disable`)).statusCode).toBe(200);
+    expect((await bearer(token)).statusCode).toBe(401);
+    expect(db.all("SELECT action FROM audit_events WHERE action LIKE 'token.%able%' ORDER BY id").map((r) => r.action)).toEqual(["token.disabled", "token.enabled", "token.disabled"]);
+    await req({ method: "DELETE", url: `/api/account/tokens/${info.id}`, cookie: anna.cookie }); // a disabled token can still be revoked
+    expect((await post(anna, `/api/account/tokens/${info.id}/enable`)).statusCode).toBe(404);
+  });
+
   it("rejects forged, malformed and wrong-secret tokens, and disabled owners", async () => {
     const { token, info } = (await create(anna, { name: "a", scopes: ["ai-switch:read"] })).json();
     expect((await bearer(`aisw_${info.id}_${"A".repeat(43)}`)).statusCode).toBe(401);
