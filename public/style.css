@@ -158,6 +158,8 @@ pre.logs { margin: 0; max-height: 300px; overflow: auto; white-space: pre-wrap; 
 .tab[aria-selected="true"] { color: var(--accent); background: var(--surface); border-color: var(--border-strong); border-bottom: 1px solid var(--surface); }
 
 /* ---- forms ---- */
+.dl-limit { margin-top: 12px; }
+.dl-limit .note { grid-column: 1 / -1; margin: 0; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px 16px; align-items: end; }
 .field { display: flex; flex-direction: column; min-width: 0; }
 .field.wide { grid-column: span 2; }

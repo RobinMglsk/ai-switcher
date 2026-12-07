@@ -1,11 +1,12 @@
 import { createHash, randomUUID, type Hash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { rename, rm, stat } from "node:fs/promises";
+import { createReadStream, createWriteStream, existsSync, readFileSync, rmSync } from "node:fs";
+import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { Readable, Transform } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 import { AppError } from "../service.js";
-import { hasExtension, PART_SUFFIX, safeSegments, splitSiblings } from "./paths.js";
+import { hasExtension, PART_SUFFIX, resolveInside, safeSegments, splitSiblings } from "./paths.js";
 import type { ModelStore } from "./store.js";
 
 export interface DownloadRequest {
@@ -17,7 +18,15 @@ export interface DownloadRequest {
   revision?: string;
 }
 
-export type DownloadStatus = "queued" | "downloading" | "done" | "error" | "cancelled";
+/** paused: stopped by the user or by a restart of ai-switch; the partial file is kept and Resume continues it */
+export type DownloadStatus = "queued" | "downloading" | "paused" | "done" | "error" | "cancelled";
+
+/** Written next to the .part file so a download survives a restart of ai-switch */
+export const META_SUFFIX = ".json";
+export const MIN_SPEED_LIMIT = 16 * 1024;
+export const MAX_SPEED_LIMIT = 10 * 1024 ** 3;
+
+export type MoveTarget = "top" | "up" | "down" | "bottom";
 
 export interface DownloadJob {
   id: string;
@@ -44,6 +53,10 @@ export interface DownloadJob {
   verified: boolean | null;
   /** Result of telling the service that uses the store about the new file (ComfyUI model lists). null: nothing to refresh */
   refresh: { ok: boolean; message: string } | null;
+  /** true: found on disk after a restart of ai-switch (paused until resumed) */
+  restored: boolean;
+  /** 1-based place among the waiting downloads (a split group counts once), null when not waiting */
+  queuePosition: number | null;
 }
 
 export interface DownloadOptions {
@@ -62,6 +75,10 @@ export interface DownloadOptions {
   keepFinished?: number;
   /** Called after a download finished successfully; its result is stored on the job */
   onDone?: (job: DownloadJob) => Promise<DownloadJob["refresh"]>;
+  /** Initial speed limit in bytes per second (all downloads together). The saved limit in `stateFile` wins */
+  speedLimitBps?: number | null;
+  /** Keeps the speed limit across restarts */
+  stateFile?: string;
 }
 
 interface Internal {
@@ -73,9 +90,16 @@ interface Internal {
   discard: boolean;
   lastTick: number;
   lastBytes: number;
+  /** Settles when execute() has fully stopped (pause waits for it before the job can be resumed) */
+  settled: Promise<void> | null;
 }
 
 class Cancelled extends Error {}
+class Paused extends Error {}
+
+const isLive = (j: Internal) => j.dto.status === "queued" || j.dto.status === "downloading";
+/** Still owns its file: running, waiting or paused */
+const isOpen = (j: Internal) => isLive(j) || j.dto.status === "paused";
 
 const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
 const REVISION_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
@@ -104,14 +128,149 @@ export class DownloadManager {
   private running = 0;
   private readonly fetchFn: typeof fetch;
   private readonly baseUrl: URL;
+  private limit: number | null = null;
+  /** When the throttle has handed out all the bytes it has sent so far (ms since epoch) */
+  private slot = 0;
 
   constructor(private readonly opts: DownloadOptions) {
     this.fetchFn = opts.fetchFn ?? fetch;
     this.baseUrl = new URL(opts.baseUrl ?? "https://huggingface.co");
+    this.limit = this.validLimit(opts.speedLimitBps ?? null);
+    if (opts.stateFile) {
+      try {
+        const saved = JSON.parse(readFileSync(opts.stateFile, "utf8")) as { speedLimitBps?: unknown };
+        if ("speedLimitBps" in saved) this.limit = typeof saved.speedLimitBps === "number" ? this.validLimit(saved.speedLimitBps) : null;
+      } catch {
+        // no saved state yet
+      }
+    }
+  }
+
+  private validLimit(v: number | null): number | null {
+    return v !== null && Number.isFinite(v) && v >= MIN_SPEED_LIMIT ? Math.min(Math.floor(v), MAX_SPEED_LIMIT) : null;
+  }
+
+  /** Bytes per second all downloads together may use, or null for no limit */
+  get speedLimit(): number | null {
+    return this.limit;
+  }
+
+  async setSpeedLimit(bps: number | null): Promise<number | null> {
+    if (bps !== null && (!Number.isFinite(bps) || bps < MIN_SPEED_LIMIT || bps > MAX_SPEED_LIMIT)) {
+      throw new AppError(`the speed limit must be between ${MIN_SPEED_LIMIT / 1024} KiB/s and ${MAX_SPEED_LIMIT / 1024 ** 3} GiB/s (or null for no limit)`, 400);
+    }
+    this.limit = bps === null ? null : Math.floor(bps);
+    this.slot = 0;
+    if (this.opts.stateFile) {
+      await writeFile(this.opts.stateFile, JSON.stringify({ speedLimitBps: this.limit }), { mode: 0o600 }).catch(() => undefined);
+    }
+    return this.limit;
+  }
+
+  /** Sleeps so the sum of all running downloads stays at the limit; a small burst is allowed. */
+  private async throttle(bytes: number, signal: AbortSignal): Promise<void> {
+    const limit = this.limit;
+    if (!limit) return;
+    const now = Date.now();
+    this.slot = Math.max(this.slot, now) + (bytes / limit) * 1000;
+    const wait = this.slot - now - 250;
+    if (wait <= 0) return;
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(t);
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const t = setTimeout(done, wait);
+      signal.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  /** Picks up the partial downloads a previous run left behind: each becomes a paused job that Resume continues. */
+  async restore(): Promise<number> {
+    let n = 0;
+    for (const store of this.opts.stores.values()) {
+      for (const rel of await store.listSidecars(PART_SUFFIX + META_SUFFIX)) {
+        const abs = resolveInside(store.dir, rel);
+        try {
+          const m = JSON.parse(await readFile(abs, "utf8")) as Record<string, unknown>;
+          const str = (k: string) => (typeof m[k] === "string" ? (m[k] as string) : null);
+          const path = rel.slice(0, -(PART_SUFFIX.length + META_SUFFIX.length));
+          const id = str("id");
+          const repo = str("repo");
+          const file = str("file");
+          const revision = str("revision");
+          const folder = str("folder") ?? undefined;
+          if (!id || !repo || !file || !revision || !REPO_RE.test(repo) || !REVISION_RE.test(revision) || this.jobs.has(id)) continue;
+          if (this.isClaimed(store.id, path)) continue;
+          const segs = safeSegments(file);
+          if (await store.exists(path)) {
+            await rm(abs, { force: true }); // finished after all: the leftover note is stale
+            continue;
+          }
+          const bytes = (await stat(abs.slice(0, -META_SUFFIX.length)).catch(() => null))?.size ?? 0;
+          const group = str("group");
+          const job: Internal = {
+            dto: {
+              id, store: store.id, path, repo, file, revision, status: "paused", bytes,
+              totalBytes: typeof m.totalBytes === "number" ? m.totalBytes : null,
+              speedBps: 0, etaSeconds: null, startedAt: str("startedAt") ?? new Date().toISOString(), finishedAt: null, error: null, verified: null,
+              group, part: typeof m.part === "number" ? m.part : null, parts: typeof m.parts === "number" ? m.parts : null, refresh: null, restored: true, queuePosition: null,
+            },
+            folder,
+            fileName: segs[segs.length - 1]!,
+            url: this.urlFor(repo, revision, segs),
+            controller: null, discard: false, lastTick: 0, lastBytes: 0, settled: null,
+          };
+          this.jobs.set(id, job);
+          n++;
+        } catch {
+          // unreadable note: ignore it, the .part file still shows up under Installed
+        }
+      }
+    }
+    return n;
+  }
+
+  private urlFor(repo: string, revision: string, segs: string[]): string {
+    return `${this.baseUrl.origin}/${repo}/resolve/${encodeURIComponent(revision)}/${segs.map(encodeURIComponent).join("/")}`;
+  }
+
+  private isClaimed(storeId: string, path: string): boolean {
+    return [...this.jobs.values()].some((j) => isOpen(j) && j.dto.store === storeId && j.dto.path === path);
+  }
+
+  private metaPath(j: Internal): string {
+    return resolveInside(this.opts.stores.get(j.dto.store)!.dir, j.dto.path + PART_SUFFIX + META_SUFFIX);
+  }
+
+  private async writeMeta(j: Internal): Promise<void> {
+    const d = j.dto;
+    const note = { id: d.id, repo: d.repo, file: d.file, revision: d.revision, folder: j.folder, group: d.group, part: d.part, parts: d.parts, totalBytes: d.totalBytes, startedAt: d.startedAt };
+    await writeFile(this.metaPath(j), JSON.stringify(note)).catch(() => undefined);
+  }
+
+  /** The note is only useful while there is something to resume */
+  private async dropMeta(j: Internal, keepIfPartial: boolean): Promise<void> {
+    const meta = this.metaPath(j);
+    if (keepIfPartial && (await stat(meta.slice(0, -META_SUFFIX.length)).then(() => true, () => false))) return;
+    await rm(meta, { force: true });
   }
 
   list(): DownloadJob[] {
-    return [...this.jobs.values()].map((j) => ({ ...j.dto })).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+    const place = new Map<string, number>();
+    const seen = new Set<string>();
+    for (const id of this.queue) {
+      const key = this.jobs.get(id)?.dto.group ?? id;
+      if (!seen.has(key)) place.set(key, seen.size + 1);
+      seen.add(key);
+      place.set(id, place.get(key)!);
+    }
+    // running first, then the queue in its order, then paused, then finished (newest first)
+    const rank = (d: DownloadJob) => (d.status === "downloading" ? 0 : d.status === "queued" ? 1 : d.status === "paused" ? 2 : 3);
+    return [...this.jobs.values()]
+      .map((j) => ({ ...j.dto, queuePosition: j.dto.status === "queued" ? (place.get(j.dto.id) ?? null) : null }))
+      .sort((a, b) => rank(a) - rank(b) || (a.queuePosition ?? 0) - (b.queuePosition ?? 0) || b.startedAt.localeCompare(a.startedAt));
   }
 
   /** For a group id: a part that is still busy if there is one, else the first part */
@@ -121,9 +280,9 @@ export class DownloadManager {
     return j ? { ...j.dto } : undefined;
   }
 
-  /** True while a queued or running download is writing this file (or its .part) */
+  /** True while a queued, running or paused download owns this file (or its .part) */
   isWriting(storeId: string, path: string): boolean {
-    return [...this.jobs.values()].some((j) => (j.dto.status === "queued" || j.dto.status === "downloading") && j.dto.store === storeId && (path === j.dto.path || path === j.dto.path + PART_SUFFIX));
+    return [...this.jobs.values()].some((j) => isOpen(j) && j.dto.store === storeId && (path === j.dto.path || path === j.dto.path + PART_SUFFIX));
   }
 
   get active(): number {
@@ -164,8 +323,7 @@ export class DownloadManager {
         continue; // a split model with some parts already there: fetch only the missing ones
       }
       for (const j of this.jobs.values()) {
-        const live = j.dto.status === "queued" || j.dto.status === "downloading";
-        if (live && j.dto.store === store.id && j.dto.path === path) throw new AppError(`"${path}" is already being downloaded`, 409);
+        if (isOpen(j) && j.dto.store === store.id && j.dto.path === path) throw new AppError(`"${path}" is already being downloaded`, 409);
       }
       todo.push({ path, segs: [...dir, fileName], part: i + 1 });
     }
@@ -193,16 +351,21 @@ export class DownloadManager {
         part: siblings ? part : null,
         parts: siblings ? names.length : null,
         refresh: null,
+        restored: false,
+        queuePosition: null,
       },
       folder,
       fileName: segs[segs.length - 1]!,
-      url: `${this.baseUrl.origin}/${req.repo}/resolve/${encodeURIComponent(revision)}/${segs.map(encodeURIComponent).join("/")}`,
+      url: this.urlFor(req.repo, revision, segs),
       controller: null,
       discard: false,
       lastTick: 0,
       lastBytes: 0,
+      settled: null,
     }));
     for (const job of jobs) {
+      await store.prepareDestination(folder, job.fileName);
+      await this.writeMeta(job);
       this.jobs.set(job.dto.id, job);
       this.queue.push(job.dto.id);
     }
@@ -221,16 +384,20 @@ export class DownloadManager {
   cancel(id: string, opts: { discard?: boolean } = {}): DownloadJob {
     const members = this.resolve(id);
     if (!members.length) throw new AppError(`unknown download "${id}"`, 404);
-    const live = members.filter((j) => j.dto.status === "queued" || j.dto.status === "downloading");
+    const live = members.filter(isOpen);
     if (!live.length) throw new AppError("this download is already finished", 409);
     for (const j of live) this.cancelOne(j, opts.discard === true);
     return { ...members[0]!.dto };
   }
 
   private cancelOne(j: Internal, discard: boolean): void {
-    if (j.dto.status === "queued") {
-      this.queue.splice(this.queue.indexOf(j.dto.id), 1);
+    if (j.dto.status === "queued" || j.dto.status === "paused") {
+      const at = this.queue.indexOf(j.dto.id);
+      if (at >= 0) this.queue.splice(at, 1);
       this.finish(j, "cancelled");
+      const part = `${this.opts.stores.get(j.dto.store)!.dir}/${j.dto.path}${PART_SUFFIX}`;
+      if (discard) rmSync(part, { force: true });
+      if (discard || !existsSync(part)) rmSync(part + META_SUFFIX, { force: true });
     } else {
       j.discard = discard;
       j.controller?.abort(new Cancelled());
@@ -241,8 +408,69 @@ export class DownloadManager {
   dismiss(id: string): void {
     const members = this.resolve(id);
     if (!members.length) throw new AppError(`unknown download "${id}"`, 404);
-    if (members.some((j) => j.dto.status === "queued" || j.dto.status === "downloading")) throw new AppError("cancel it first", 409);
+    if (members.some(isOpen)) throw new AppError("cancel it first", 409);
     for (const j of members) this.jobs.delete(j.dto.id);
+  }
+
+  /** Stops a running or waiting download (every part for a group id) and keeps its partial file. */
+  async pause(id: string): Promise<DownloadJob> {
+    const members = this.resolve(id);
+    if (!members.length) throw new AppError(`unknown download "${id}"`, 404);
+    const live = members.filter(isLive);
+    if (!live.length) throw new AppError(members.some((j) => j.dto.status === "paused") ? "this download is already paused" : "this download is already finished", 409);
+    for (const j of live) {
+      if (j.dto.status === "queued") {
+        this.queue.splice(this.queue.indexOf(j.dto.id), 1);
+        j.dto.status = "paused";
+      } else {
+        j.controller?.abort(new Paused());
+      }
+    }
+    await Promise.all(live.map((j) => j.settled));
+    return { ...members[0]!.dto };
+  }
+
+  /** Puts paused parts back at the end of the queue. */
+  resume(id: string): DownloadJob {
+    const members = this.resolve(id);
+    if (!members.length) throw new AppError(`unknown download "${id}"`, 404);
+    const paused = members.filter((j) => j.dto.status === "paused" && !j.settled).sort((a, b) => (a.dto.part ?? 0) - (b.dto.part ?? 0));
+    if (!paused.length) throw new AppError(members.some((j) => j.dto.status === "paused") ? "it is still stopping, try again in a moment" : "this download is not paused", 409);
+    for (const j of paused) {
+      j.dto.status = "queued";
+      j.dto.error = null;
+      j.dto.restored = false;
+      this.queue.push(j.dto.id);
+    }
+    this.pump();
+    return { ...members[0]!.dto };
+  }
+
+  /** Moves a waiting download (all parts of a group together) in the queue. Running and paused ones have no place in it. */
+  move(id: string, to: MoveTarget): DownloadJob {
+    const members = this.resolve(id);
+    if (!members.length) throw new AppError(`unknown download "${id}"`, 404);
+    const ids = new Set(members.filter((j) => j.dto.status === "queued").map((j) => j.dto.id));
+    if (!ids.size) throw new AppError("only a waiting download can be moved", 409);
+    // the queue as units: a group's parts travel together
+    const units: string[][] = [];
+    const unitOf = new Map<string, string[]>();
+    for (const qid of this.queue) {
+      const group = this.jobs.get(qid)?.dto.group;
+      const unit = group ? unitOf.get(group) : undefined;
+      if (unit) unit.push(qid);
+      else {
+        const fresh = [qid];
+        units.push(fresh);
+        if (group) unitOf.set(group, fresh);
+      }
+    }
+    const from = units.findIndex((u) => u.some((q) => ids.has(q)));
+    const target = to === "top" ? 0 : to === "bottom" ? units.length - 1 : Math.min(units.length - 1, Math.max(0, from + (to === "up" ? -1 : 1)));
+    const [unit] = units.splice(from, 1);
+    units.splice(target, 0, unit!);
+    this.queue.splice(0, this.queue.length, ...units.flat());
+    return { ...members[0]!.dto };
   }
 
   private pump(): void {
@@ -252,7 +480,8 @@ export class DownloadManager {
       if (!job || job.dto.status !== "queued") continue;
       job.dto.status = "downloading";
       this.running++;
-      void this.execute(job).finally(() => {
+      job.settled = this.execute(job).finally(() => {
+        job.settled = null;
         this.running--;
         this.trim();
         this.pump();
@@ -281,17 +510,25 @@ export class DownloadManager {
     try {
       await this.transfer(j, store, controller);
       this.finish(j, "done");
-      const groupBusy = j.dto.group !== null && this.resolve(j.dto.group).some((m) => m !== j && (m.dto.status === "queued" || m.dto.status === "downloading"));
+      await this.dropMeta(j, false);
+      const groupBusy = j.dto.group !== null && this.resolve(j.dto.group).some((m) => m !== j && isLive(m));
       if (this.opts.onDone && !groupBusy) j.dto.refresh = await this.opts.onDone({ ...j.dto }).catch((e) => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
     } catch (e) {
-      if (controller.signal.reason instanceof Cancelled) {
+      if (controller.signal.reason instanceof Paused) {
+        j.dto.status = "paused";
+        j.dto.speedBps = 0;
+        j.dto.etaSeconds = null;
+        await this.writeMeta(j);
+      } else if (controller.signal.reason instanceof Cancelled) {
         if (j.discard) await rm(`${store.dir}/${j.dto.path}${PART_SUFFIX}`, { force: true });
         this.finish(j, "cancelled");
+        await this.dropMeta(j, true);
       } else if (controller.signal.aborted) {
         this.finish(j, "error", "the download stalled and was stopped; start it again to resume");
       } else {
         this.finish(j, "error", e instanceof Error ? e.message : String(e));
       }
+      if (j.dto.status === "error") await this.dropMeta(j, true);
     } finally {
       j.controller = null;
     }
@@ -413,7 +650,10 @@ export class DownloadManager {
           j.dto.bytes += chunk.length;
           this.tick(j);
           bump();
-          cb(null, chunk);
+          this.throttle(chunk.length, controller.signal).then(() => {
+            bump();
+            cb(null, chunk);
+          }, cb);
         },
       });
       try {

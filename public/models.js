@@ -75,8 +75,8 @@ export function createModels({ api }) {
     if (!visible) return;
     let active = 0;
     try {
-      const { downloads } = await api("/api/models/downloads");
-      if (overview) overview.downloads = downloads;
+      const { downloads, speedLimitBps } = await api("/api/models/downloads");
+      if (overview) Object.assign(overview, { downloads, speedLimitBps });
       const nowActive = new Set(downloads.filter((d) => d.status === "queued" || d.status === "downloading").map((d) => d.id));
       active = nowActive.size;
       const finished = [...lastActive].some((id) => !nowActive.has(id));
@@ -260,6 +260,7 @@ export function createModels({ api }) {
     for (const [group, { members, at }] of groups) {
       const sorted = [...members].sort((a, b) => a.part - b.part);
       const live = (m) => m.status === "queued" || m.status === "downloading";
+      const paused = sorted.some((m) => m.status === "paused");
       const current = sorted.find((m) => m.status === "downloading") ?? sorted.find(live);
       const failed = sorted.find((m) => m.status === "error");
       const done = sorted.filter((m) => m.status === "done").length;
@@ -271,7 +272,7 @@ export function createModels({ api }) {
         id: group,
         file: prefix,
         path: first.path.replace(/-\d{5}-of-\d{5}(\.[^.]+)$/, "$1"),
-        status: current ? (current.status === "downloading" || done ? "downloading" : "queued") : failed ? "error" : done === sorted.length ? "done" : "cancelled",
+        status: current ? (current.status === "downloading" || done ? "downloading" : "queued") : paused ? "paused" : failed ? "error" : done === sorted.length ? "done" : "cancelled",
         bytes: sorted.reduce((n, m) => n + m.bytes, 0),
         totalBytes: sizeKnown ? sorted.reduce((n, m) => n + m.totalBytes, 0) : null,
         pct: ((done + (current?.totalBytes ? current.bytes / current.totalBytes : 0)) / sorted.length) * 100,
@@ -279,6 +280,7 @@ export function createModels({ api }) {
         etaSeconds: null,
         error: failed?.error ?? (sorted.find((m) => m.error)?.error ?? null),
         verified: sorted.every((m) => m.verified),
+        restored: sorted.some((m) => m.restored),
         partNote: `${sorted.length === first.parts ? "" : `${sorted.length} of `}${first.parts} parts`,
         current: current ? `part ${current.part} of ${first.parts}` : "",
       };
@@ -288,30 +290,68 @@ export function createModels({ api }) {
 
   function downloadCard(d) {
     const live = d.status === "queued" || d.status === "downloading";
+    const paused = d.status === "paused";
+    const open = live || paused;
     const pct = d.pct ?? (d.totalBytes ? Math.min(100, (d.bytes / d.totalBytes) * 100) : 0);
     const fill = el("span");
     fill.style.width = `${pct.toFixed(1)}%`;
-    const detail = live
+    const sizes = `${fmtBytes(d.bytes)}${d.totalBytes ? ` / ${fmtBytes(d.totalBytes)}` : ""}`;
+    const detail = paused
+      ? d.restored
+        ? `interrupted by a restart: ${sizes} is kept on disk. Resume continues from there`
+        : `paused: ${sizes} kept on disk. Resume continues from there`
+      : live
       ? d.status === "queued"
-        ? "waiting for the running download to finish"
+        ? `waiting${d.queuePosition ? `, number ${d.queuePosition} in the queue` : ""}`
         : [d.current, `${fmtBytes(d.bytes)}${d.totalBytes ? ` / ${fmtBytes(d.totalBytes)}` : ""}`, d.speedBps ? `${fmtBytes(d.speedBps)}/s` : "", d.etaSeconds ? `${fmtDuration(d.etaSeconds)} left` : ""].filter(Boolean).join(" · ")
       : d.status === "done"
         ? `${d.partNote ? `${d.partNote} · ` : ""}${fmtBytes(d.bytes)} · ${d.verified ? "sha256 verified" : "no checksum published"}`
         : d.status === "cancelled" ? "cancelled, the partial file is kept for resuming" : "";
     const badgeClass = d.status === "done" ? "ready" : d.status === "error" ? "failed" : live ? "starting" : "stopped";
+    const call = (path, method = "POST", body) => async () => { await api(`/api/models/downloads/${d.id}${path}`, method, body); await pollDownloads(); return ""; };
+    const move = (to, label, aria) => el("button", { type: "button", class: "btn btn-ghost", title: aria, "aria-label": `${aria}: ${d.file.split("/").pop()}`, onclick: () => act("moving...", call("/move", "POST", { to })) }, label);
     return el("article", { class: "card dl", "aria-label": `download ${d.file}` },
       el("div", { class: "card-head" },
         el("h3", { class: "card-title ident" }, d.file.split("/").pop(), el("span", { class: "host" }, `${d.repo} → ${d.store}/${d.path}`)),
         el("span", { class: `badge ${badgeClass}` }, el("i", { class: "dot" }), d.status)),
-      live || d.status === "done" ? el("div", { class: "bar progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(pct)), "aria-label": `${d.file} progress` }, fill) : null,
+      open || d.status === "done" ? el("div", { class: "bar progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(pct)), "aria-label": `${d.file} progress` }, fill) : null,
       el("p", { class: "desc" }, detail),
       d.error ? el("p", { class: "error", role: "alert" }, d.error) : null,
       d.refresh ? el("p", { class: d.refresh.ok ? "desc" : "error", role: d.refresh.ok ? "status" : "alert" }, d.refresh.ok ? d.refresh.message : `${d.refresh.message}: use "Refresh model lists" under Installed`) : null,
       el("div", { class: "actions" },
-        live ? el("button", { type: "button", class: "btn btn-danger", onclick: () => act("cancelling...", async () => { await api(`/api/models/downloads/${d.id}`, "DELETE"); await pollDownloads(); return ""; }) }, "Cancel") : null,
-        live ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => act("cancelling...", async () => { await api(`/api/models/downloads/${d.id}?discard=true`, "DELETE"); await pollDownloads(); await refreshAll(); return ""; }) }, "Cancel and discard") : null,
-        !live ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => act("", async () => { await api(`/api/models/downloads/${d.id}`, "DELETE"); await pollDownloads(); return ""; }) }, "Dismiss") : null));
+        live ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => act("pausing...", call("/pause")) }, "Pause") : null,
+        paused ? el("button", { type: "button", class: "btn btn-primary", onclick: () => act("resuming...", call("/resume")) }, "Resume") : null,
+        d.status === "queued" ? move("top", "Run next", "move to the front of the queue") : null,
+        d.status === "queued" ? move("up", "↑", "move up in the queue") : null,
+        d.status === "queued" ? move("down", "↓", "move down in the queue") : null,
+        open ? el("button", { type: "button", class: "btn btn-danger", onclick: () => act("cancelling...", async () => { await api(`/api/models/downloads/${d.id}`, "DELETE"); await pollDownloads(); return ""; }) }, "Cancel") : null,
+        open ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => act("cancelling...", async () => { await api(`/api/models/downloads/${d.id}?discard=true`, "DELETE"); await pollDownloads(); await refreshAll(); return ""; }) }, "Cancel and discard") : null,
+        !open ? el("button", { type: "button", class: "btn btn-ghost", onclick: () => act("", async () => { await api(`/api/models/downloads/${d.id}`, "DELETE"); await pollDownloads(); return ""; }) }, "Dismiss") : null));
   }
+
+  // ---- speed limit (all downloads together) ----
+  function renderLimit() {
+    const form = $("dl-limit");
+    const mib = overview.speedLimitBps ? +(overview.speedLimitBps / 1024 ** 2).toFixed(2) : "";
+    const input = el("input", { name: "limit", id: "dl-limit-mib", type: "number", min: "0.02", step: "any", inputmode: "decimal", placeholder: "no limit", value: String(mib) });
+    form.replaceChildren(
+      el("div", { class: "field" }, el("label", { class: "label", for: "dl-limit-mib" }, "speed limit (MiB/s, all downloads together)"), input),
+      el("div", { class: "field" }, el("button", { type: "submit", class: "btn btn-ghost" }, "Set limit")),
+      el("p", { class: "note" }, overview.speedLimitBps ? `limited to ${fmtBytes(overview.speedLimitBps)}/s, so a big download leaves room on the network` : "downloads use all the bandwidth they can get; leave a limit if they saturate your Wi-Fi"));
+  }
+
+  $("dl-limit").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const raw = String(new FormData(e.target).get("limit") ?? "").trim();
+    const n = raw === "" ? null : Number(raw);
+    if (n !== null && !(n >= 0.02)) { say("the limit must be at least 0.02 MiB/s, or empty for no limit", "error"); return; }
+    act("saving the limit...", async () => {
+      const r = await api("/api/models/downloads/limit", "PUT", { bytesPerSec: n === null ? null : Math.round(n * 1024 ** 2) });
+      overview.speedLimitBps = r.speedLimitBps;
+      renderLimit();
+      return r.speedLimitBps ? `download speed limited to ${fmtBytes(r.speedLimitBps)}/s` : "download speed limit removed";
+    });
+  });
 
   function renderDownloads() {
     const list = overview?.downloads ?? [];
@@ -612,6 +652,7 @@ export function createModels({ api }) {
     renderForm();
     renderHfForm();
     renderHfBrowser();
+    renderLimit();
     renderDownloads();
     renderInstalled();
     renderPresets();
@@ -651,7 +692,7 @@ export function createModels({ api }) {
       fits = {};
       openInfo.clear();
       Object.assign(hf, { query: "", hits: null, repo: "", files: null, loading: "", error: "" });
-      for (const id of ["storage", "downloads", "installed", "presets", "dl-form", "hf-form", "hf-browser", "model-paths"]) $(id)?.replaceChildren();
+      for (const id of ["storage", "downloads", "installed", "presets", "dl-form", "dl-limit", "hf-form", "hf-browser", "model-paths"]) $(id)?.replaceChildren();
       say("");
     },
   };

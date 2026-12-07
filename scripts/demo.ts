@@ -222,8 +222,10 @@ const fakeHf = http.createServer((req, res) => {
   const tree = /^\/api\/models\/(.+)\/tree\//.exec(api.pathname);
   if (tree) return void res.writeHead(demoRepos[tree[1]!] ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(demoRepos[tree[1]!] ?? {}));
   if (req.url?.includes("/resolve/")) return void res.writeHead(302, { location: `/cdn/${req.url.includes("fast") ? "fast" : "slow"}`, "x-linked-etag": `"${FAKE_SHA}"` }).end();
-  res.writeHead(200, { "content-length": String(FAKE_SIZE) });
-  let sent = 0;
+  const from = Number(/^bytes=(\d+)-$/.exec(req.headers.range ?? "")?.[1] ?? 0);
+  if (from > 0) res.writeHead(206, { "content-range": `bytes ${from}-${FAKE_SIZE - 1}/${FAKE_SIZE}`, "content-length": String(FAKE_SIZE - from) });
+  else res.writeHead(200, { "content-length": String(FAKE_SIZE) });
+  let sent = from;
   // a file name containing "fast" downloads quickly, handy for trying a complete download
   const rate = req.url?.includes("fast") ? 400 : speed;
   const timer = setInterval(() => {

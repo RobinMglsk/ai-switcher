@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, realpath, rmdir, stat, statfs, unlink } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rm, rmdir, stat, statfs, unlink } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import type { StoreConfig } from "../config.js";
 import { AppError } from "../service.js";
@@ -96,6 +96,29 @@ export class ModelStore {
     return out.sort((a, b) => a.path.localeCompare(b.path));
   }
 
+  /** Store-relative paths of the files whose name ends with `suffix` (hidden entries skipped, like list) */
+  async listSidecars(suffix: string): Promise<string[]> {
+    const out: string[] = [];
+    const walk = async (abs: string, segs: string[], depth: number): Promise<void> => {
+      let entries;
+      try {
+        entries = await readdir(abs, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (e.name.startsWith(".")) continue;
+        if (e.isDirectory()) {
+          if (depth < MAX_DEPTH) await walk(join(abs, e.name), [...segs, e.name], depth + 1);
+        } else if (e.isFile() && e.name.endsWith(suffix)) {
+          out.push([...segs, e.name].join("/"));
+        }
+      }
+    };
+    await walk(this.dir, [], 0);
+    return out.sort();
+  }
+
   /** Validates a destination for a download and creates its folder. */
   async prepareDestination(folder: string | undefined, fileName: string): Promise<{ rel: string; abs: string }> {
     const rel = folder ? `${folder}/${fileName}` : fileName;
@@ -144,6 +167,7 @@ export class ModelStore {
       }
     } else if (st.isFile()) {
       await unlink(abs);
+      if (this.isPartName(name)) await rm(`${abs}.json`, { force: true }); // the note that lets a restart offer to resume it
     } else {
       throw new AppError("not a file", 400);
     }

@@ -70,6 +70,10 @@ const EXPECTED: Record<string, string> = {
   "GET /api/models/downloads": "models.read",
   "POST /api/models/downloads": "models.download",
   "DELETE /api/models/downloads/:id": "models.download",
+  "PUT /api/models/downloads/limit": "models.download",
+  "POST /api/models/downloads/:id/pause": "models.download",
+  "POST /api/models/downloads/:id/resume": "models.download",
+  "POST /api/models/downloads/:id/move": "models.download",
   "POST /api/models/stores/:id/refresh": "models.download",
   "DELETE /api/models/files": "models.delete",
   "GET /api/models/info": "models.read",
@@ -213,7 +217,7 @@ describe("session-only and bearer-only routes", () => {
 
 describe("MCP tools follow the caller's permissions", () => {
   const VIEWER = ["get_benchmarks", "get_downloads", "get_loaded_model", "get_logs", "get_presets", "get_status", "inspect_model", "list_models", "list_repo_files", "search_huggingface"].sort();
-  const OPERATOR = [...VIEWER, "benchmark_preset", "cancel_download", "create_preset", "download_model", "load_preset", "refresh_model_lists", "remove_preset", "restart_container", "save_preset", "start_container", "stop_container", "switch_mode"].sort();
+  const OPERATOR = [...VIEWER, "benchmark_preset", "cancel_download", "create_preset", "download_model", "load_preset", "move_download", "pause_download", "refresh_model_lists", "remove_preset", "restart_container", "resume_download", "set_download_speed_limit", "save_preset", "start_container", "stop_container", "switch_mode"].sort();
   const ADMIN = [...OPERATOR, "delete_model"].sort();
 
   async function connect(principal: Principal, audit?: (e: unknown) => void) {

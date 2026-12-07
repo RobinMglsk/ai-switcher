@@ -245,9 +245,47 @@ function registerModelTools(define: Define, models: ModelService): void {
 
   define(
     "get_downloads",
-    { description: "Show model downloads with progress, speed and errors.", inputSchema: {}, annotations: { readOnlyHint: true } },
+    { description: "Show model downloads with progress, speed and errors, plus the speed limit in bytes per second (null = none). Paused ones are resumable; `restored` means found on disk after a restart.", inputSchema: {}, annotations: { readOnlyHint: true } },
     "models.read",
-    async () => models.downloads.list(),
+    async () => ({ downloads: models.downloads.list(), speedLimitBps: models.downloads.speedLimit }),
+  );
+
+  define(
+    "pause_download",
+    { description: "Pause a running or waiting download. The partial file is kept; resume_download continues where it stopped.", inputSchema: { id: z.string() } },
+    "models.download",
+    async ({ id }) => models.downloads.pause(id),
+    ({ id }) => ({ action: "download.pause", target: id, detail: { via: "mcp" } }),
+  );
+
+  define(
+    "resume_download",
+    { description: "Resume a paused download (also one that was interrupted by a restart). It joins the end of the queue.", inputSchema: { id: z.string() } },
+    "models.download",
+    async ({ id }) => models.downloads.resume(id),
+    ({ id }) => ({ action: "download.resume", target: id, detail: { via: "mcp" } }),
+  );
+
+  define(
+    "move_download",
+    {
+      description: "Change the place of a waiting download in the queue: top (next to run), up, down or bottom. A split model moves with all its parts.",
+      inputSchema: { id: z.string(), to: z.enum(["top", "up", "down", "bottom"]) },
+    },
+    "models.download",
+    async ({ id, to }) => models.downloads.move(id, to),
+    ({ id, to }) => ({ action: "download.move", target: id, detail: { via: "mcp", to } }),
+  );
+
+  define(
+    "set_download_speed_limit",
+    {
+      description: "Limit the total download speed (all downloads together) so a big model does not saturate the network. Pass MiB per second, or null for no limit. Minimum 0.016 (16 KiB/s). Remembered across restarts.",
+      inputSchema: { mib_per_second: z.number().positive().nullable() },
+    },
+    "models.download",
+    async ({ mib_per_second }) => ({ speedLimitBps: await models.downloads.setSpeedLimit(mib_per_second === null ? null : Math.round(mib_per_second * 1024 ** 2)) }),
+    ({ mib_per_second }) => ({ action: "download.limit", target: "all", detail: { via: "mcp", mib_per_second } }),
   );
 
   define(
@@ -261,7 +299,7 @@ function registerModelTools(define: Define, models: ModelService): void {
     async ({ id, discard_partial }) => {
       const job = models.downloads.get(id);
       if (!job) throw new AppError(`unknown download "${id}"`, 404);
-      if (job.status === "queued" || job.status === "downloading") return models.downloads.cancel(id, { discard: discard_partial });
+      if (job.status === "queued" || job.status === "downloading" || job.status === "paused") return models.downloads.cancel(id, { discard: discard_partial });
       models.downloads.dismiss(id);
       return job;
     },

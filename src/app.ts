@@ -104,6 +104,8 @@ const entriesSchema = z.record(z.string().max(60), z.string().max(1000)).refine(
 const downloadBody = z
   .object({ store: z.string().max(60), folder: z.string().max(120).optional(), repo: z.string().max(200), file: z.string().max(1024), revision: z.string().max(120).optional() })
   .strict();
+const moveBody = z.object({ to: z.enum(["top", "up", "down", "bottom"]) }).strict();
+const limitBody = z.object({ bytesPerSec: z.number().int().nullable() }).strict();
 const infoQuery = z.object({ store: z.string().max(60), path: z.string().max(1024), ctx: z.coerce.number().int().min(1).max(100_000_000).optional() }).strict();
 const presetBody = z.object({ entries: entriesSchema, restart: z.boolean().optional() }).strict();
 const createPresetBody = z.object({ name: z.string().max(80), entries: entriesSchema, restart: z.boolean().optional() }).strict();
@@ -431,7 +433,16 @@ export function buildApp(opts: AppOptions): FastifyInstance {
       return { repo, files: await models.repoFiles(repo, store, revision) };
     });
 
-    app.get("/api/models/downloads", needs("models.read"), async () => ({ downloads: models.downloads.list() }));
+    app.get("/api/models/downloads", needs("models.read"), async () => {
+      await models.ready;
+      return { downloads: models.downloads.list(), speedLimitBps: models.downloads.speedLimit };
+    });
+    app.put("/api/models/downloads/limit", needs("models.download", (req) => ({ action: "download.limit", target: "all", detail: { bytesPerSec: Number(bodyOf(req).bytesPerSec) || 0 } })), async (req) => ({
+      speedLimitBps: await models.downloads.setSpeedLimit(parseBody(limitBody, req.body).bytesPerSec),
+    }));
+    app.post<{ Params: { id: string } }>("/api/models/downloads/:id/pause", needs("models.download", (req) => ({ action: "download.pause", target: str(paramsOf(req).id, 40) })), async (req) => models.downloads.pause(req.params.id));
+    app.post<{ Params: { id: string } }>("/api/models/downloads/:id/resume", needs("models.download", (req) => ({ action: "download.resume", target: str(paramsOf(req).id, 40) })), async (req) => models.downloads.resume(req.params.id));
+    app.post<{ Params: { id: string } }>("/api/models/downloads/:id/move", needs("models.download", (req) => ({ action: "download.move", target: str(paramsOf(req).id, 40), detail: { to: str(bodyOf(req).to, 10) } })), async (req) => models.downloads.move(req.params.id, parseBody(moveBody, req.body).to));
     app.post("/api/models/downloads", needs("models.download", (req) => ({ action: "download.start", target: `${str(bodyOf(req).store, 60)}:${str(bodyOf(req).repo, 100)}/${str(bodyOf(req).file, 150)}` })), async (req, reply) => {
       const job = await models.startDownload(parseBody(downloadBody, req.body));
       return reply.code(202).send(job);
@@ -439,7 +450,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     app.delete<{ Params: { id: string }; Querystring: { discard?: string } }>("/api/models/downloads/:id", needs("models.download", (req) => ({ action: "download.cancel", target: str(paramsOf(req).id, 40), detail: { discard: flag(queryOf(req).discard) } })), async (req) => {
       const job = models.downloads.get(req.params.id);
       if (!job) throw new AppError(`unknown download "${req.params.id}"`, 404);
-      if (job.status === "queued" || job.status === "downloading") return models.downloads.cancel(req.params.id, { discard: flag(req.query.discard) });
+      if (job.status === "queued" || job.status === "downloading" || job.status === "paused") return models.downloads.cancel(req.params.id, { discard: flag(req.query.discard) });
       models.downloads.dismiss(req.params.id);
       return job;
     });
