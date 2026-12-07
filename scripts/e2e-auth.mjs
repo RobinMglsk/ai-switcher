@@ -222,6 +222,17 @@ try {
   await page.click("text=I copied it");
   await page.waitForTimeout(300);
   rec("E6 token no longer shown after dismissing", (await page.locator("#account .secret").count()) === 0);
+  // disable and enable from the list
+  const tokRow = page.locator(".list-row", { hasText: "e2e" });
+  await tokRow.getByRole("button", { name: "Disable" }).click();
+  await tokRow.getByRole("button", { name: "Enable" }).waitFor();
+  const whileOff = await fetch(`${BASE}/api/status`, { headers: { authorization: `Bearer ${apiToken}` } }).then((r) => r.status);
+  rec("E6 a disabled token is refused and the row says so", whileOff === 401 && (await tokRow.textContent()).includes("(disabled)"), String(whileOff));
+  await shot(page, "e6-token-disabled");
+  await tokRow.getByRole("button", { name: "Enable" }).click();
+  await tokRow.getByRole("button", { name: "Disable" }).waitFor();
+  const backOn = await fetch(`${BASE}/api/status`, { headers: { authorization: `Bearer ${apiToken}` } }).then((r) => r.status);
+  rec("E6 enabling it again restores access", backOn === 200, String(backOn));
   // cancelling the dialog does nothing
   await sleep(4500);
   await page.fill("#token-form input[type=text]", "nope");

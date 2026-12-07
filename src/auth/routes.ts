@@ -203,8 +203,8 @@ export function registerAccountRoutes(app: FastifyInstance, d: AccountRoutesDeps
 
   // ---- API tokens ---------------------------------------------------------------------------------------------------------
 
-  const tokenView = (t: { id: number; name: string; scopes: string[]; createdAt: number; expiresAt: number; lastUsedAt: number | null; lastUsedIp: string | null }) => ({
-    id: t.id, name: t.name, scopes: t.scopes, createdAt: t.createdAt, expiresAt: t.expiresAt, lastUsedAt: t.lastUsedAt, lastUsedIp: t.lastUsedIp,
+  const tokenView = (t: { id: number; name: string; scopes: string[]; createdAt: number; expiresAt: number; lastUsedAt: number | null; lastUsedIp: string | null; disabledAt: number | null }) => ({
+    id: t.id, name: t.name, scopes: t.scopes, createdAt: t.createdAt, expiresAt: t.expiresAt, lastUsedAt: t.lastUsedAt, lastUsedIp: t.lastUsedIp, disabledAt: t.disabledAt,
   });
 
   app.get("/api/account/tokens", { config: SESSION_ROUTE }, async (req) => ({ tokens: d.tokens.store.listForUser(principalOf(req).userId!).map(tokenView) }));
@@ -221,6 +221,19 @@ export function registerAccountRoutes(app: FastifyInstance, d: AccountRoutesDeps
     d.tokens.service.revoke({ userId: p.userId, name: p.name, kind: "session", admin: false }, idParam(req), d.meta(req));
     return { ok: true };
   });
+
+  for (const [verb, disabled] of [["disable", true], ["enable", false]] as const) {
+    app.post(`/api/account/tokens/:id/${verb}`, { config: SESSION_ROUTE }, async (req) => {
+      const p = principalOf(req);
+      d.tokens.service.setDisabled({ userId: p.userId, name: p.name, kind: "session", admin: false }, idParam(req), disabled, d.meta(req));
+      return { ok: true };
+    });
+    app.post(`/api/tokens/:id/${verb}`, { config: { permission: "tokens.manage.all" } }, async (req) => {
+      const p = principalOf(req);
+      d.tokens.service.setDisabled({ userId: p.userId, name: p.name, kind: p.kind, admin: true }, idParam(req), disabled, d.meta(req));
+      return { ok: true };
+    });
+  }
 
   app.get("/api/tokens", { config: { permission: "tokens.manage.all" } }, async () => ({ tokens: d.tokens.store.listAll().map((t) => ({ ...tokenView(t), owner: t.owner })) }));
 
