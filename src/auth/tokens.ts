@@ -200,7 +200,7 @@ export class TokenService {
   setDisabled(actor: { userId: number | null; name: string; kind: string; admin: boolean }, id: number, disabled: boolean, meta: RequestMeta): void {
     const info = this.tokens.get(id);
     if (!info || info.revokedAt !== null || (!actor.admin && info.userId !== actor.userId)) throw new AppError("no such token", 404);
-    if (info.disabledAt !== null === disabled) return; // already in that state
+    if ((info.disabledAt !== null) === disabled) return; // already in that state
     this.tokens.setDisabled(id, disabled);
     this.audit.record({
       actor: { kind: actor.kind, id: actor.userId === null ? null : String(actor.userId), name: actor.name }, ...meta, action: disabled ? "token.disabled" : "token.enabled", target: `${info.owner}:${info.name}`, outcome: "allowed", detail: { tokenId: id },
