@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -229,13 +229,51 @@ describe("restart", () => {
     expect(await make().restore()).toBe(2);
     expect(await m.restore()).toBe(0); // already known
 
-    const { writeFileSync } = await import("node:fs");
     writeFileSync(join(root, "vae/bad.safetensors.part.json"), "{nope");
     writeFileSync(join(root, "vae/evil.safetensors.part.json"), JSON.stringify({ id: "zz", repo: "a/b", file: "../../x.safetensors", revision: "main" }));
     expect(await make().restore()).toBe(2);
     expect(await make().restore()).toBe(2);
     await m.cancel(parts[0]!.group!, { discard: true });
     await until(() => !existsSync(join(root, "vae/s-00001-of-00002.gguf.part.json")));
+  });
+
+  it("does not offer a cancelled download again, but resuming by starting it again still works", async () => {
+    slowMs = 30;
+    const first = make();
+    const job = await first.start(req("x.safetensors"));
+    await until(() => first.get(job.id)!.bytes > 20_000);
+    first.cancel(job.id);
+    await until(() => status(first, job.id) === "cancelled");
+    expect(existsSync(join(root, "vae/x.safetensors.part"))).toBe(true);
+    expect(existsSync(join(root, "vae/x.safetensors.part.json"))).toBe(false);
+    expect(await make().restore()).toBe(0);
+    slowMs = 0;
+    const again = make();
+    const j2 = await again.start(req("x.safetensors"));
+    await until(() => status(again, j2.id) === "done");
+    expect(readFileSync(join(root, "vae/x.safetensors")).equals(PAYLOAD)).toBe(true);
+  });
+
+  it("takes the destination from the note's location, not from what the note claims", async () => {
+    mkdirSync(join(root, "vae"));
+    writeFileSync(join(root, "vae/n.safetensors.part"), PAYLOAD.subarray(0, 1000));
+    writeFileSync(join(root, "vae/n.safetensors.part.json"), JSON.stringify({ id: "abcd1234", repo: "a/b", file: "other/name.safetensors", revision: "main", folder: "../../etc" }));
+    writeFileSync(join(root, "vae/m.safetensors.part.json"), JSON.stringify({ id: "x".repeat(50), repo: "a/b", file: "m.safetensors", revision: "main" }));
+    const m = make();
+    expect(await m.restore()).toBe(1);
+    expect(m.get("abcd1234")).toMatchObject({ path: "vae/n.safetensors", status: "paused", bytes: 1000 });
+    m.resume("abcd1234");
+    await until(() => status(m, "abcd1234") === "done");
+    expect(existsSync(join(root, "vae/n.safetensors"))).toBe(true);
+    expect(hits[0]).toBe("/a/b/resolve/main/other/name.safetensors");
+  });
+
+  it("registers nothing when a split download cannot be prepared", async () => {
+    writeFileSync(join(root, "vae"), "not a folder");
+    const m = make();
+    await expect(m.start(req("g-00001-of-00002.gguf"))).rejects.toThrow();
+    expect(m.list()).toEqual([]);
+    expect((m as unknown as { queue: string[] }).queue).toEqual([]);
   });
 
   it("drops the note of a failed download that has nothing to resume, and of a deleted partial", async () => {

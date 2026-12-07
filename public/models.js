@@ -332,6 +332,7 @@ export function createModels({ api }) {
   // ---- speed limit (all downloads together) ----
   function renderLimit() {
     const form = $("dl-limit");
+    if (form.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return; // do not wipe what is being typed
     const mib = overview.speedLimitBps ? +(overview.speedLimitBps / 1024 ** 2).toFixed(2) : "";
     const input = el("input", { name: "limit", id: "dl-limit-mib", type: "number", min: "0.02", step: "any", inputmode: "decimal", placeholder: "no limit", value: String(mib) });
     form.replaceChildren(

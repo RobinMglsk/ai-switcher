@@ -138,8 +138,9 @@ const manager = new ServiceManager(config, docker, new SimSystem(), {
 });
 
 // ---- simulated models: sparse files with real-looking sizes, a sample models.ini and a throttled fake Hugging Face ----
-const dataDir = mkdtempSync(join(tmpdir(), "ai-switch-demo-"));
-const cleanup = () => rmSync(dataDir, { recursive: true, force: true });
+// DEMO_DATA_DIR keeps the files between runs, to try what happens after a restart
+const dataDir = process.env.DEMO_DATA_DIR ?? mkdtempSync(join(tmpdir(), "ai-switch-demo-"));
+const cleanup = () => process.env.DEMO_DATA_DIR || rmSync(dataDir, { recursive: true, force: true });
 process.on("exit", cleanup);
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => process.exit(0));
 

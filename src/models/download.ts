@@ -1,7 +1,6 @@
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, readFileSync, rmSync } from "node:fs";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Readable, Transform } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
@@ -162,7 +161,11 @@ export class DownloadManager {
     this.limit = bps === null ? null : Math.floor(bps);
     this.slot = 0;
     if (this.opts.stateFile) {
-      await writeFile(this.opts.stateFile, JSON.stringify({ speedLimitBps: this.limit }), { mode: 0o600 }).catch(() => undefined);
+      try {
+        await writeFile(this.opts.stateFile, JSON.stringify({ speedLimitBps: this.limit }), { mode: 0o600 });
+      } catch (e) {
+        throw new AppError(`the limit is active but could not be saved for after a restart: ${e instanceof Error ? e.message : String(e)}`, 500);
+      }
     }
     return this.limit;
   }
@@ -200,10 +203,10 @@ export class DownloadManager {
           const repo = str("repo");
           const file = str("file");
           const revision = str("revision");
-          const folder = str("folder") ?? undefined;
-          if (!id || !repo || !file || !revision || !REPO_RE.test(repo) || !REVISION_RE.test(revision) || this.jobs.has(id)) continue;
+          if (!id || !/^[a-f0-9-]{8}$/.test(id) || !repo || !file || !revision || !REPO_RE.test(repo) || !REVISION_RE.test(revision) || this.jobs.has(id)) continue;
           if (this.isClaimed(store.id, path)) continue;
           const segs = safeSegments(file);
+          const pathSegs = safeSegments(path);
           if (await store.exists(path)) {
             await rm(abs, { force: true }); // finished after all: the leftover note is stale
             continue;
@@ -217,8 +220,8 @@ export class DownloadManager {
               speedBps: 0, etaSeconds: null, startedAt: str("startedAt") ?? new Date().toISOString(), finishedAt: null, error: null, verified: null,
               group, part: typeof m.part === "number" ? m.part : null, parts: typeof m.parts === "number" ? m.parts : null, refresh: null, restored: true, queuePosition: null,
             },
-            folder,
-            fileName: segs[segs.length - 1]!,
+            folder: pathSegs.length > 1 ? pathSegs.slice(0, -1).join("/") : undefined,
+            fileName: pathSegs[pathSegs.length - 1]!,
             url: this.urlFor(repo, revision, segs),
             controller: null, discard: false, lastTick: 0, lastBytes: 0, settled: null,
           };
@@ -363,9 +366,10 @@ export class DownloadManager {
       lastBytes: 0,
       settled: null,
     }));
+    // prepare every part before registering any, so a failure leaves nothing queued behind
+    for (const job of jobs) await store.prepareDestination(folder, job.fileName);
+    for (const job of jobs) await this.writeMeta(job);
     for (const job of jobs) {
-      await store.prepareDestination(folder, job.fileName);
-      await this.writeMeta(job);
       this.jobs.set(job.dto.id, job);
       this.queue.push(job.dto.id);
     }
@@ -397,7 +401,7 @@ export class DownloadManager {
       this.finish(j, "cancelled");
       const part = `${this.opts.stores.get(j.dto.store)!.dir}/${j.dto.path}${PART_SUFFIX}`;
       if (discard) rmSync(part, { force: true });
-      if (discard || !existsSync(part)) rmSync(part + META_SUFFIX, { force: true });
+      rmSync(part + META_SUFFIX, { force: true }); // a cancelled download is not offered again after a restart
     } else {
       j.discard = discard;
       j.controller?.abort(new Cancelled());
@@ -522,7 +526,7 @@ export class DownloadManager {
       } else if (controller.signal.reason instanceof Cancelled) {
         if (j.discard) await rm(`${store.dir}/${j.dto.path}${PART_SUFFIX}`, { force: true });
         this.finish(j, "cancelled");
-        await this.dropMeta(j, true);
+        await this.dropMeta(j, false);
       } else if (controller.signal.aborted) {
         this.finish(j, "error", "the download stalled and was stopped; start it again to resume");
       } else {
