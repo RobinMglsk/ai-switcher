@@ -188,6 +188,7 @@ of both stores, and edits the llama.cpp presets.
   resumable (a `.part` file is kept and continued with a Range request), checked against the sha256 Hugging Face publishes, and refused when
   the disk would drop below a reserve (`minFreeGiB`, default 20).
   - **Pause / Resume** keeps the `.part` file. **Run next**, **↑** and **↓** reorder the waiting downloads (a split model moves as one).
+  - **Verify** (installed files) re-hashes a file in the background and compares it with the sha256 Hugging Face publishes, for a download that looked fine but loads badly. You name the repo (prefilled for files downloaded since the last restart); only LFS files have a published sha256. `POST /api/models/verify`, `GET /api/models/verify`, MCP `verify_model` / `get_verifications`. Results are kept in memory (last 20 jobs).
   - **Speed limit** (MiB/s, all downloads together) keeps a big download from saturating the Wi-Fi. It applies at once and is remembered in
     `downloads.json` next to the backup folder (`download.stateFile` moves it); `download.speedLimitMiBps` sets the first value.
   - **After a restart** of ai-switch (or its container) every unfinished download is listed again as *paused, interrupted by a restart* with its
@@ -240,7 +241,7 @@ does the mounts for you when the paths exist on the server (`MODELS_DIR`, `COMFY
 | `GET /api/models/loaded` | What llama.cpp has in memory now (router `/models` and `/props`, or a single-model server) with context sizes |
 | `GET /api/models/bench` | Results per preset (newest first, up to 10, with the settings and quantisation measured) and the running or last job |
 
-MCP tools: `list_models`, `search_huggingface`, `list_repo_files`, `download_model`, `get_downloads`, `pause_download`, `resume_download`, `move_download`, `set_download_speed_limit`, `cancel_download`, `delete_model`, `get_presets`, `get_loaded_model`, `inspect_model`, `load_preset`, `get_benchmarks`, `benchmark_preset`, `save_preset`, `create_preset`, `remove_preset`.
+MCP tools: `list_models`, `search_huggingface`, `list_repo_files`, `download_model`, `get_downloads`, `pause_download`, `resume_download`, `move_download`, `set_download_speed_limit`, `cancel_download`, `delete_model`, `verify_model`, `get_verifications`, `get_presets`, `get_loaded_model`, `inspect_model`, `load_preset`, `get_benchmarks`, `benchmark_preset`, `save_preset`, `create_preset`, `remove_preset`.
 
 **Benchmark.** Each preset card has a Benchmark button. It sends the same fixed prompt (about 90 tokens, 128 generated, temperature 0, prompt cache off) to
 llama.cpp with the preset name as `model`, once as a discarded warm-up (this loads the model, so it can take minutes) and three times measured, and stores the

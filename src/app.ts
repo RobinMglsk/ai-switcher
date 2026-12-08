@@ -104,6 +104,9 @@ const entriesSchema = z.record(z.string().max(60), z.string().max(1000)).refine(
 const downloadBody = z
   .object({ store: z.string().max(60), folder: z.string().max(120).optional(), repo: z.string().max(200), file: z.string().max(1024), revision: z.string().max(120).optional() })
   .strict();
+const verifyBody = z
+  .object({ store: z.string().max(60), path: z.string().max(1024), repo: z.string().max(200), file: z.string().max(1024).optional(), revision: z.string().max(120).optional() })
+  .strict();
 const moveBody = z.object({ to: z.enum(["top", "up", "down", "bottom"]) }).strict();
 const limitBody = z.object({ bytesPerSec: z.number().int().nullable() }).strict();
 const infoQuery = z.object({ store: z.string().max(60), path: z.string().max(1024), ctx: z.coerce.number().int().min(1).max(100_000_000).optional() }).strict();
@@ -461,6 +464,11 @@ export function buildApp(opts: AppOptions): FastifyInstance {
       if (!store || !path) throw new AppError("store and path are required", 400);
       return { deleted: await models.deleteFile(store, path, { force: flag(req.query.force) }) };
     });
+
+    app.get("/api/models/verify", needs("models.read"), async () => ({ jobs: models.verifyJobs() }));
+    app.post("/api/models/verify", needs("models.download", (req) => ({ action: "model.verify", target: `${str(bodyOf(req).store, 60)}:${str(bodyOf(req).path, 240)}`, detail: { repo: str(bodyOf(req).repo, 100) } })), async (req, reply) =>
+      reply.code(202).send(await models.startVerify(parseBody(verifyBody, req.body))),
+    );
 
     app.get<{ Querystring: { store?: string; path?: string; ctx?: string } }>("/api/models/info", needs("models.read"), async (req) => {
       const { store, path, ctx } = parseBody(infoQuery, req.query);

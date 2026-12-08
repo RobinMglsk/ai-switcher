@@ -97,7 +97,7 @@ export class HfClient {
     this.fetchFn = opts.fetchFn ?? fetch;
   }
 
-  private async get(url: URL): Promise<Response> {
+  private async get(url: URL, method = "GET"): Promise<Response> {
     try {
       assertAllowedUrl(url, this.opts.hosts, this.opts.allowInsecure === true);
     } catch (e) {
@@ -108,10 +108,11 @@ export class HfClient {
     if (token && url.hostname === this.base.hostname) headers.authorization = `Bearer ${token}`;
     let res: Response;
     try {
-      res = await this.fetchFn(url, { headers, redirect: "error", signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000) });
+      res = await this.fetchFn(url, { method, headers, redirect: method === "HEAD" ? "manual" : "error", signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000) });
     } catch {
       throw new AppError("could not reach Hugging Face", 502);
     }
+    if (method === "HEAD" && res.status >= 300 && res.status < 400 && res.headers.has("x-linked-etag")) return res;
     if (res.status === 404) throw new AppError("repo not found on Hugging Face", 404);
     if (res.status === 401 || res.status === 403) throw new AppError("access denied: the repo is gated or private. Accept the terms on Hugging Face and set HF_TOKEN on the server", 403);
     if (res.status === 429) throw new AppError("Hugging Face is rate limiting requests, try again in a minute", 503);
@@ -161,5 +162,22 @@ export class HfClient {
       url = next ? new URL(next, this.base) : null;
     }
     return groupRepoFiles(entries, extensions);
+  }
+
+  /**
+   * The sha256 Hugging Face publishes for one file. LFS files carry it in the x-linked-etag header of the first answer
+   * (a HEAD request, the file itself is not fetched); plain git files only have a sha1, which is not a checksum of the content.
+   */
+  async checksum(repo: string, file: string, revision = "main"): Promise<{ sha256: string; sizeBytes: number | null }> {
+    if (!REPO_RE.test(repo)) throw new AppError('repo must look like "owner/name"', 400);
+    if (!REVISION_RE.test(revision) || revision.includes("..")) throw new AppError("invalid revision", 400);
+    const segs = file.split("/");
+    if (!file || segs.some((s) => !s || s === "." || s === "..")) throw new AppError("invalid file path", 400);
+    const url = new URL(`/${repo}/resolve/${encodeURIComponent(revision)}/${segs.map(encodeURIComponent).join("/")}`, this.base);
+    const res = await this.get(url, "HEAD");
+    const etag = res.headers.get("x-linked-etag")?.replace(/^W\//, "").replaceAll('"', "");
+    if (!etag || !/^[a-f0-9]{64}$/i.test(etag)) throw new AppError(`Hugging Face publishes no sha256 for "${file}" (only large files stored with LFS have one)`, 422);
+    const size = Number(res.headers.get("x-linked-size"));
+    return { sha256: etag.toLowerCase(), sizeBytes: Number.isFinite(size) && size > 0 ? size : null };
   }
 }

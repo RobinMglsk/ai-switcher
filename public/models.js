@@ -24,6 +24,10 @@ export function createModels({ api }) {
   let lastActive = new Set();
   let fits = {};
   const openInfo = new Set();
+  const openVerify = new Set();
+  const verifyDraft = {};
+  let verifyJobs = [];
+  let verifyTimer = null;
 
   // ---- messages ----
   function say(msg, kind = "warn") {
@@ -50,6 +54,8 @@ export function createModels({ api }) {
   // ---- data ----
   async function refreshAll() {
     overview = await api("/api/models");
+    verifyJobs = (await api("/api/models/verify").catch(() => ({ jobs: verifyJobs }))).jobs;
+    watchVerify();
     presetsError = "";
     presets = null;
     if (overview.presets.enabled) {
@@ -396,6 +402,64 @@ export function createModels({ api }) {
       el("p", { class: "desc" }, "An estimate: the KV cache assumes f16, real use also depends on batch size and the llama.cpp version."));
   }
 
+  // ---- verify against the Hugging Face checksum ----
+  const verifyKey = (store, path) => `${store}:${path}`;
+  const lastVerify = (store, path) => verifyJobs.find((j) => j.store === store && j.path === path);
+
+  function watchVerify() {
+    clearTimeout(verifyTimer);
+    if (!visible || !verifyJobs.some((j) => j.status === "running")) return;
+    verifyTimer = setTimeout(async () => {
+      try {
+        verifyJobs = (await api("/api/models/verify")).jobs;
+      } catch (e) {
+        if (e.message === "auth") return;
+      }
+      renderInstalled();
+      watchVerify();
+    }, 2000);
+  }
+
+  function toggleVerify(store, path) {
+    const key = verifyKey(store, path);
+    if (openVerify.has(key)) openVerify.delete(key);
+    else {
+      openVerify.add(key);
+      // a finished download remembers where it came from
+      const d = overview.downloads.find((x) => x.store === store && x.path === path && x.repo);
+      verifyDraft[key] ??= { repo: d?.repo ?? "", file: "" };
+    }
+    renderInstalled();
+  }
+
+  function verifyPanel(store, path) {
+    const key = verifyKey(store, path);
+    const draft = verifyDraft[key];
+    const job = lastVerify(store, path);
+    const running = job?.status === "running";
+    const repo = el("input", { type: "text", class: "input", id: nextId("vrepo"), placeholder: "owner/name", value: draft.repo, "aria-label": "Hugging Face repo", oninput: (e) => { draft.repo = e.target.value; } });
+    const file = el("input", { type: "text", class: "input", placeholder: "file name in the repo (optional)", value: draft.file, "aria-label": "file path in the repo", oninput: (e) => { draft.file = e.target.value; } });
+    const start = el("button", { type: "button", class: "btn", disabled: running, onclick: () => act("checking the checksum...", async () => {
+      const body = { store, path, repo: draft.repo.trim(), ...(draft.file.trim() ? { file: draft.file.trim() } : {}) };
+      const j = await api("/api/models/verify", "POST", body);
+      verifyJobs = [j, ...verifyJobs.filter((x) => x.id !== j.id)];
+      renderInstalled();
+      watchVerify();
+      return `hashing ${path}...`;
+    }) }, running ? "Hashing..." : "Verify now");
+    let result = null;
+    if (job) {
+      if (running) result = el("p", { class: "host", role: "status" }, `hashing ${fmtGiB(job.bytes)} of ${fmtGiB(job.totalBytes)} (${Math.floor((job.bytes / Math.max(job.totalBytes, 1)) * 100)}%)`);
+      else if (job.status === "ok") result = el("p", { class: "ok", role: "status" }, `Checksum matches ${job.repo}/${job.file}`, el("code", { class: "path" }, ` sha256 ${job.actual}`));
+      else if (job.status === "mismatch") result = el("p", { class: "error", role: "alert" }, `Checksum does NOT match ${job.repo}/${job.file}: the file is damaged or a different version. Expected ${job.expected}, got ${job.actual}. Delete it and download it again.`);
+      else result = el("p", { class: "error", role: "alert" }, `Could not hash the file: ${job.error}`);
+    }
+    return el("div", {},
+      el("p", { class: "desc" }, "Re-reads the whole file and compares its sha256 with the one Hugging Face publishes. Large files take minutes."),
+      el("div", { class: "kv add" }, el("label", { class: "label" }, "repo"), repo, file, start),
+      result);
+  }
+
   // ---- installed ----
   const infoId = (store, path) => `info-${store}-${path.replace(/[^A-Za-z0-9]/g, "_")}`;
 
@@ -430,6 +494,8 @@ export function createModels({ api }) {
           el("td", { class: "num" }, fmtBytes(f.sizeBytes)),
           el("td", { class: "act" },
             /\.gguf$/i.test(f.name) && !f.partial ? el("button", { type: "button", class: "btn btn-ghost", "aria-expanded": String(openInfo.has(`${s.id}:${f.path}`)), onclick: () => toggleInfo(s.id, f.path) }, "Info") : null,
+            !f.partial ? el("button", { type: "button", class: "btn btn-ghost", "aria-expanded": String(openVerify.has(verifyKey(s.id, f.path))), onclick: () => toggleVerify(s.id, f.path) },
+              lastVerify(s.id, f.path)?.status === "ok" ? "Verified" : "Verify") : null,
             confirmButton({
             label: "Delete",
             confirmLabel: f.usedBy.length ? "Delete anyway" : "Confirm",
@@ -440,6 +506,7 @@ export function createModels({ api }) {
             }),
           }))),
         openInfo.has(`${s.id}:${f.path}`) ? el("tr", { class: "info-row-wrap" }, el("td", { colspan: "3", id: infoId(s.id, f.path) }, el("span", { class: "host", role: "status" }, "reading the header..."))) : null,
+        openVerify.has(verifyKey(s.id, f.path)) ? el("tr", { class: "info-row-wrap" }, el("td", { colspan: "3" }, verifyPanel(s.id, f.path))) : null,
       ].filter(Boolean));
       return el("div", { class: "store" },
         el("h3", { class: "store-title" }, s.label, el("span", { class: "comment-inline" }, `${s.files.length} files, ${fmtGiB(bytes)}`)),
@@ -681,11 +748,15 @@ export function createModels({ api }) {
       visible = false;
       clearTimeout(pollTimer);
       clearTimeout(benchTimer);
+      clearTimeout(verifyTimer);
     },
     reset() {
       visible = false;
       clearTimeout(pollTimer);
       clearTimeout(benchTimer);
+      clearTimeout(verifyTimer);
+      verifyJobs = [];
+      openVerify.clear();
       overview = null;
       presets = null;
       bench = { results: {}, job: null };

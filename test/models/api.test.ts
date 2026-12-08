@@ -321,6 +321,43 @@ describe("GGUF info and fit", () => {
   });
 });
 
+async function untilVerified() {
+  for (let i = 0; i < 200; i++) {
+    const [j] = ((await api("GET", "/api/models/verify")).json() as { jobs: { status: string }[] }).jobs;
+    if (j && j.status !== "running") return j as { status: string; expected: string; actual: string | null; bytes: number; totalBytes: number };
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error("verify did not finish");
+}
+
+describe("verify installed files", () => {
+  it("hashes the file and compares it with the checksum Hugging Face publishes", async () => {
+    writeFileSync(join(dir, "llama/qwen/good.gguf"), PAYLOAD);
+    const r = await api("POST", "/api/models/verify", { store: "llama", path: "qwen/good.gguf", repo: "a/b-GGUF", file: "good.gguf" });
+    expect(r.statusCode).toBe(202);
+    const j = await untilVerified();
+    expect(j).toMatchObject({ status: "ok", expected: SHA, actual: SHA, bytes: PAYLOAD.length, totalBytes: PAYLOAD.length });
+  });
+
+  it("reports a mismatch when the content differs but the size is the same", async () => {
+    writeFileSync(join(dir, "llama/qwen/bad.gguf"), Buffer.alloc(PAYLOAD.length, 9));
+    // the fake does not publish a size, so the hash decides
+    const r = await api("POST", "/api/models/verify", { store: "llama", path: "qwen/bad.gguf", repo: "a/b-GGUF" });
+    expect(r.statusCode).toBe(202);
+    const j = await untilVerified();
+    expect(j.status).toBe("mismatch");
+    expect(j.actual).not.toBe(SHA);
+  });
+
+  it("refuses a missing file, a bad repo and a repo without a checksum", async () => {
+    expect((await api("POST", "/api/models/verify", { store: "llama", path: "nope.gguf", repo: "a/b-GGUF" })).statusCode).toBe(404);
+    expect((await api("POST", "/api/models/verify", { store: "llama", path: "qwen/q8.gguf", repo: "no slash" })).statusCode).toBe(400);
+    expect((await api("POST", "/api/models/verify", { store: "llama", path: "qwen/q8.gguf", repo: "a/b", file: "../x" })).statusCode).toBe(400);
+    expect((await api("POST", "/api/models/verify", { store: "llama", path: "../etc/passwd", repo: "a/b-GGUF" })).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await api("POST", "/api/models/verify", { store: "llama", path: "qwen/q8.gguf", repo: "a/b-GGUF", extra: 1 })).statusCode).toBe(400);
+  });
+});
+
 describe("MCP model tools", () => {
   let server: http.Server;
   let url: URL;
@@ -343,7 +380,7 @@ describe("MCP model tools", () => {
   it("exposes the model tools", async () => {
     const c = await connect();
     const names = (await c.listTools()).tools.map((t) => t.name);
-    for (const n of ["list_models", "download_model", "get_downloads", "cancel_download", "delete_model", "get_presets", "save_preset", "create_preset", "remove_preset"]) expect(names).toContain(n);
+    for (const n of ["list_models", "download_model", "get_downloads", "cancel_download", "delete_model", "get_presets", "save_preset", "create_preset", "remove_preset", "verify_model", "get_verifications"]) expect(names).toContain(n);
     await c.close();
     void server;
   });

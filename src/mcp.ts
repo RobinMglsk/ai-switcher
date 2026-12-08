@@ -318,6 +318,31 @@ function registerModelTools(define: Define, models: ModelService): void {
     ({ store, path, force }) => ({ action: "model.delete", target: `${store}:${path}`, detail: { force, via: "mcp" } }),
   );
 
+  define(
+    "verify_model",
+    {
+      description:
+        "Re-hash an installed model file in the background and compare it with the sha256 Hugging Face publishes for it (for a download that looked fine but loads badly). Needs the repo it came from. Starts a job: check its result with get_verifications. Hashing a large file takes minutes.",
+      inputSchema: {
+        store: z.enum(stores),
+        path: z.string().describe("Path relative to the store, as returned by list_models"),
+        repo: z.string().describe('Hugging Face repo, "owner/name"'),
+        file: z.string().optional().describe("Path of the file inside the repo, when it differs from the installed file name"),
+        revision: z.string().optional(),
+      },
+    },
+    "models.download",
+    async (a) => models.startVerify(a),
+    (a) => ({ action: "model.verify", target: `${a.store}:${a.path}`, detail: { repo: a.repo, via: "mcp" } }),
+  );
+
+  define(
+    "get_verifications",
+    { description: "Progress and results of verify_model jobs (status running / ok / mismatch / failed, with expected and actual sha256).", inputSchema: {}, annotations: { readOnlyHint: true } },
+    "models.read",
+    async () => ({ jobs: models.verifyJobs() }),
+  );
+
   if (!models.presets) return;
 
   define(
