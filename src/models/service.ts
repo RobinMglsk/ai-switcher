@@ -8,6 +8,7 @@ import { assessFit, type Fit } from "./fit.js";
 import { inspectGguf, type GgufInfo } from "./gguf.js";
 import { realInside, resolveInside, safeSegments } from "./paths.js";
 import { DownloadManager, type DownloadJob, type DownloadRequest } from "./download.js";
+import { VerifyService, type VerifyJob } from "./verify.js";
 import { HfClient, type RepoFile, type RepoHit } from "./hf.js";
 import { PresetService, type PresetsState } from "./presets.js";
 import { ModelStore, type ModelFile, type Space } from "./store.js";
@@ -75,6 +76,7 @@ export class ModelService {
   /** Settles once unfinished downloads from a previous run are listed again */
   readonly ready: Promise<void>;
   readonly hf: HfClient;
+  readonly verifier = new VerifyService();
   readonly presets: PresetService | undefined;
   readonly bench: BenchService | undefined;
   private readonly env: NodeJS.ProcessEnv;
@@ -229,7 +231,32 @@ export class ModelService {
       const users = (await this.presets.usage()).get(path);
       if (users?.length) throw new AppError(`"${path}" is used by preset ${users.join(", ")}: change the preset first, or delete anyway`, 409);
     }
+    if (this.verifier.isHashing(storeId, path)) throw new AppError(`"${path}" is being verified: wait for it to finish`, 409);
     return store.delete(path);
+  }
+
+  /**
+   * Re-hashes an installed file in the background and compares it with the sha256 Hugging Face publishes for
+   * repo/file. The repo is not recorded after a download, so the caller names it; `file` defaults to the file name.
+   */
+  async startVerify(req: { store: string; path: string; repo: string; file?: string; revision?: string }): Promise<VerifyJob> {
+    const store = this.store(req.store);
+    const name = safeSegments(req.path).at(-1)!;
+    const abs = resolveInside(store.dir, req.path);
+    if (!(await realInside(store.dir, abs))) throw new AppError(`"${req.path}" does not exist`, 404);
+    if (this.downloads.isWriting(req.store, req.path)) throw new AppError(`"${req.path}" is being downloaded: wait for it to finish`, 409);
+    const file = req.file ?? name;
+    const revision = req.revision ?? "main";
+    const { sha256, sizeBytes } = await this.hf.checksum(req.repo, file, revision);
+    const st = await stat(abs).catch(() => null);
+    if (st?.isFile() && sizeBytes !== null && st.size !== sizeBytes) {
+      throw new AppError(`"${req.path}" is ${st.size} bytes but ${req.repo}/${file} is ${sizeBytes}: this is not the same file (or the download is incomplete)`, 409);
+    }
+    return this.verifier.start({ store: req.store, path: req.path, abs, repo: req.repo, file, revision, expected: sha256 });
+  }
+
+  verifyJobs(): VerifyJob[] {
+    return this.verifier.list();
   }
 
   /** Header of a GGUF file in a store, checked against the memory the GPU has. `ctx` overrides the trained context length. */
