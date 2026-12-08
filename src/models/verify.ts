@@ -50,9 +50,13 @@ export class VerifyService {
   }
 
   async start(req: VerifyRequest): Promise<VerifyJob> {
-    if (this.isHashing(req.store, req.path)) throw new AppError(`"${req.path}" is already being verified`, 409);
     const st = await stat(req.abs).catch(() => null);
     if (!st?.isFile()) throw new AppError(`"${req.path}" does not exist`, 404);
+    // no await between this check and the set below, or two quick requests would both start
+    if (this.isHashing(req.store, req.path)) throw new AppError(`"${req.path}" is already being verified`, 409);
+    // one at a time: hashing reads the whole file, parallel jobs only fight over the disk
+    const busy = [...this.jobs.values()].find((j) => j.status === "running");
+    if (busy) throw new AppError(`"${busy.path}" is being verified: wait for it to finish`, 409);
     const job: VerifyJob = {
       id: randomUUID().slice(0, 8),
       store: req.store,

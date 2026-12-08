@@ -415,7 +415,8 @@ export function createModels({ api }) {
       } catch (e) {
         if (e.message === "auth") return;
       }
-      renderInstalled();
+      // a redraw would drop the focus of an input the user is typing in
+      if (!$("installed").contains(document.activeElement) || document.activeElement.tagName !== "INPUT") renderInstalled();
       watchVerify();
     }, 2000);
   }

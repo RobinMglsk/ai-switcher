@@ -349,6 +349,15 @@ describe("verify installed files", () => {
     expect(j.actual).not.toBe(SHA);
   });
 
+  it("starts one job at a time, even for two simultaneous requests", async () => {
+    writeFileSync(join(dir, "llama/qwen/a.gguf"), PAYLOAD);
+    writeFileSync(join(dir, "llama/qwen/b.gguf"), PAYLOAD);
+    const codes = (await Promise.all(["a", "a", "b"].map((n) => api("POST", "/api/models/verify", { store: "llama", path: `qwen/${n}.gguf`, repo: "a/b-GGUF" })))).map((r) => r.statusCode);
+    expect(codes.filter((c) => c === 202)).toHaveLength(1);
+    expect(codes.filter((c) => c === 409)).toHaveLength(2);
+    await untilVerified();
+  });
+
   it("refuses a missing file, a bad repo and a repo without a checksum", async () => {
     expect((await api("POST", "/api/models/verify", { store: "llama", path: "nope.gguf", repo: "a/b-GGUF" })).statusCode).toBe(404);
     expect((await api("POST", "/api/models/verify", { store: "llama", path: "qwen/q8.gguf", repo: "no slash" })).statusCode).toBe(400);
