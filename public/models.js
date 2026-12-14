@@ -344,6 +344,7 @@ export function createModels({ api }) {
     form.replaceChildren(
       el("div", { class: "field" }, el("label", { class: "label", for: "dl-limit-mib" }, "speed limit (MiB/s, all downloads together)"), input),
       el("div", { class: "field" }, el("button", { type: "submit", class: "btn btn-ghost" }, "Set limit")),
+      el("p", { class: "note", id: "dl-notify" }, overview.notify?.enabled ? "a webhook is told when a download finishes or fails" : "no notifications: set DOWNLOAD_WEBHOOK_URL on the server to get a message when a download finishes or fails"),
       el("p", { class: "note" }, overview.speedLimitBps ? `limited to ${fmtBytes(overview.speedLimitBps)}/s, so a big download leaves room on the network` : "downloads use all the bandwidth they can get; leave a limit if they saturate your Wi-Fi"));
   }
 

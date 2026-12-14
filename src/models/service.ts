@@ -7,6 +7,7 @@ import { readLoaded, requestLoad, type LoadedState } from "./loaded.js";
 import { assessFit, type Fit } from "./fit.js";
 import { inspectGguf, type GgufInfo } from "./gguf.js";
 import { realInside, resolveInside, safeSegments } from "./paths.js";
+import { Notifier, describe } from "./notify.js";
 import { DownloadManager, type DownloadJob, type DownloadRequest } from "./download.js";
 import { VerifyService, type VerifyJob } from "./verify.js";
 import { HfClient, type RepoFile, type RepoHit } from "./hf.js";
@@ -26,6 +27,8 @@ export interface Overview {
   stores: StoreView[];
   downloads: DownloadJob[];
   speedLimitBps: number | null;
+  /** A webhook is told when a download finishes or fails (the URL is never shown) */
+  notify: { enabled: boolean };
   presets: { enabled: boolean; writable: boolean; service: string | null; running: boolean };
   /** Whether a Hugging Face token is configured on the server (never the token itself) */
   hasToken: boolean;
@@ -76,6 +79,7 @@ export class ModelService {
   /** Settles once unfinished downloads from a previous run are listed again */
   readonly ready: Promise<void>;
   readonly hf: HfClient;
+  readonly notifier: Notifier;
   readonly verifier = new VerifyService();
   readonly presets: PresetService | undefined;
   readonly bench: BenchService | undefined;
@@ -87,6 +91,14 @@ export class ModelService {
     const { config } = opts;
     this.env = opts.env ?? process.env;
     this.stores = new Map(config.stores.map((s) => [s.id, new ModelStore(s)]));
+    const nc = { urlEnv: "DOWNLOAD_WEBHOOK_URL", authEnv: "DOWNLOAD_WEBHOOK_AUTH", label: undefined, ...config.download.notify };
+    this.notifier = new Notifier({
+      getUrl: () => this.env[nc.urlEnv],
+      getAuth: () => this.env[nc.authEnv],
+      label: nc.label,
+      fetchFn: opts.fetchFn,
+      allowInsecure: opts.allowInsecure,
+    });
     this.downloads = new DownloadManager({
       stores: this.stores,
       hosts: config.download.hosts,
@@ -97,6 +109,9 @@ export class ModelService {
       fetchFn: opts.fetchFn,
       stallMs: opts.stallMs,
       onDone: (job) => this.refreshAfter(job),
+      onEnded: (job, total) => {
+        if (this.notifier.configured) void this.notifier.send(describe(job, total));
+      },
       speedLimitBps: config.download.speedLimitMiBps ? config.download.speedLimitMiBps * 1024 ** 2 : null,
       stateFile: config.download.stateFile ?? (config.presets?.backupDir ? `${dirname(config.presets.backupDir)}/downloads.json` : undefined),
     });
@@ -169,6 +184,7 @@ export class ModelService {
       stores,
       downloads: this.downloads.list(),
       speedLimitBps: this.downloads.speedLimit,
+      notify: { enabled: this.notifier.configured },
       presets: { enabled: this.presets !== undefined, writable, service: this.presets?.cfg.service ?? null, running },
       hasToken: this.token !== undefined,
     };

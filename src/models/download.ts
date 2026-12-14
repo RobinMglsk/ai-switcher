@@ -74,6 +74,11 @@ export interface DownloadOptions {
   keepFinished?: number;
   /** Called after a download finished successfully; its result is stored on the job */
   onDone?: (job: DownloadJob) => Promise<DownloadJob["refresh"]>;
+  /**
+   * Called once when a download (a split model counts as one) has finished or failed, with the total size of the group.
+   * Not awaited: a slow listener never holds up the queue. Cancelling or pausing does not call it.
+   */
+  onEnded?: (job: DownloadJob, totalBytes: number) => void;
   /** Initial speed limit in bytes per second (all downloads together). The saved limit in `stateFile` wins */
   speedLimitBps?: number | null;
   /** Keeps the speed limit across restarts */
@@ -507,6 +512,19 @@ export class DownloadManager {
     j.dto.etaSeconds = null;
   }
 
+  /** Tells onEnded once per download or split group (a second failing part of a group stays quiet) */
+  private announce(j: Internal): void {
+    if (!this.opts.onEnded) return;
+    const members = j.dto.group ? this.resolve(j.dto.group) : [j];
+    if (j.dto.status === "error" && members.some((m) => m !== j && m.dto.status === "error")) return;
+    const total = members.reduce((n, m) => n + (m.dto.totalBytes ?? m.dto.bytes), 0);
+    try {
+      this.opts.onEnded({ ...j.dto }, total);
+    } catch {
+      /* a failing listener must not break the download queue */
+    }
+  }
+
   private async execute(j: Internal): Promise<void> {
     const controller = new AbortController();
     j.controller = controller;
@@ -517,6 +535,7 @@ export class DownloadManager {
       await this.dropMeta(j, false);
       const groupBusy = j.dto.group !== null && this.resolve(j.dto.group).some((m) => m !== j && isLive(m));
       if (this.opts.onDone && !groupBusy) j.dto.refresh = await this.opts.onDone({ ...j.dto }).catch((e) => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
+      if (!groupBusy) this.announce(j);
     } catch (e) {
       if (controller.signal.reason instanceof Paused) {
         j.dto.status = "paused";
@@ -532,7 +551,10 @@ export class DownloadManager {
       } else {
         this.finish(j, "error", e instanceof Error ? e.message : String(e));
       }
-      if (j.dto.status === "error") await this.dropMeta(j, true);
+      if (j.dto.status === "error") {
+        await this.dropMeta(j, true);
+        this.announce(j);
+      }
     } finally {
       j.controller = null;
     }

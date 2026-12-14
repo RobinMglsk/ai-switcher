@@ -60,6 +60,16 @@ const modelsSchema = z.object({
       speedLimitMiBps: z.number().positive().optional(),
       /** Where the limit chosen in the UI is kept. Defaults to downloads.json next to the backup folder */
       stateFile: absolute.optional(),
+      /** Webhook told when a download finishes or fails. The URL itself is a secret, so it is read from the environment, not from this file */
+      notify: z
+        .object({
+          urlEnv: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).default("DOWNLOAD_WEBHOOK_URL"),
+          /** Environment variable with an optional Authorization header value (for example "Bearer ...") */
+          authEnv: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).default("DOWNLOAD_WEBHOOK_AUTH"),
+          /** Shown in the message, for several servers sharing one channel */
+          label: z.string().max(40).optional(),
+        })
+        .optional(),
     })
     .default({ hosts: ["huggingface.co", "hf.co"], minFreeGiB: 20, tokenEnv: "HF_TOKEN" }),
 });
