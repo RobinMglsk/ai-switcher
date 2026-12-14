@@ -171,7 +171,7 @@ Add to `config.json` (all optional except what you want to turn on):
 }
 ```
 
-Other keys: `dataDir` (default `/data`), `issuer` (name shown in authenticator apps), `passkeys` (set `false` for password and code only, which also works without a host name), `rpId`, `allowedHosts`, `session` (`idleMinutes`, `absoluteDays`, `stepUpMinutes`) and `lockout` (`maxFailures`, `baseSeconds`, `maxMinutes`). Without `tls` the service speaks plain http (fine on `localhost`, not for passkeys elsewhere).
+Other keys: `dataDir` (default `/data`), `issuer` (name shown in authenticator apps), `passkeys` (set `false` for password and code only, which also works without a host name), `rpId`, `allowedHosts`. Sessions (8 h idle, 7 days at most, 10 minutes of step-up) and the sign-in lockout (5 failures, then 30 s doubling up to 15 minutes) are fixed. Without `tls` the service speaks plain http (fine on `localhost`, not for passkeys elsewhere).
 
 ## Models
 

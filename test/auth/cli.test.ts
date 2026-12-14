@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AuditLog } from "../../src/auth/audit.js";
 import { AuthDb } from "../../src/auth/db.js";
+import { PasskeyStore } from "../../src/auth/passkeys.js";
 import { SessionStore } from "../../src/auth/sessions.js";
 import { TokenStore } from "../../src/auth/tokens.js";
 import { UserStore } from "../../src/auth/users.js";
@@ -172,11 +173,14 @@ describe("cli", () => {
       users.setPasswordHash(a.id, "h");
       users.setTotp(a.id, "e");
       users.create({ username: "anna", role: "viewer" });
+      const p = users.create({ username: "pia", role: "viewer" });
+      new PasskeyStore(db).add(p.id, { credentialId: "cred-pia", publicKey: "k", counter: 0, transports: [], deviceType: "multiDevice", backedUp: true, name: "phone" });
       db.close();
       lines.length = 0;
       run(["list-users"], configPath, out);
       expect(lines[0]).toMatch(/^anna\s+viewer\s+active\s+\(not enrolled\)/);
-      expect(lines[1]).toMatch(/^robin\s+admin\s+active$/);
+      expect(lines[1]).toMatch(/^pia\s+viewer\s+active$/); // passkey only: enrolled
+      expect(lines[2]).toMatch(/^robin\s+admin\s+active$/);
     });
 
     it("turns the legacy token off and on and records it", () => {

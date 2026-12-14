@@ -80,20 +80,6 @@ const authSchema = z.object({
   passkeys: z.boolean().default(true),
   /** The host name passkeys are bound to. Defaults to the host of the origin; changing it later invalidates every passkey */
   rpId: z.string().min(1).max(253).optional(),
-  session: z
-    .object({
-      idleMinutes: z.number().int().min(5).max(24 * 60).default(8 * 60),
-      absoluteDays: z.number().int().min(1).max(90).default(7),
-      stepUpMinutes: z.number().int().min(1).max(60).default(10),
-    })
-    .default({ idleMinutes: 8 * 60, absoluteDays: 7, stepUpMinutes: 10 }),
-  lockout: z
-    .object({
-      maxFailures: z.number().int().min(3).max(20).default(5),
-      baseSeconds: z.number().int().min(5).max(3600).default(30),
-      maxMinutes: z.number().int().min(1).max(24 * 60).default(15),
-    })
-    .default({ maxFailures: 5, baseSeconds: 30, maxMinutes: 15 }),
   /** auto: the shared token stops working once the first administrator has enrolled. on / off: keep it / never allow it */
   legacyToken: z.enum(["auto", "on", "off"]).default("auto"),
   /** Serve https with this certificate and key (made by scripts/make-ca.sh). Without it the service speaks plain http */
@@ -114,7 +100,7 @@ const authSchema = z.object({
   if (host !== rp && !host.endsWith(`.${rp}`)) ctx.addIssue({ code: "custom", path: ["rpId"], message: `rpId "${rp}" must be the origin's host name or a parent domain of it` });
 });
 
-export const configSchema = z
+const configSchema = z
   .object({
     containers: z.array(containerSchema).min(1),
     modes: z.record(z.string().regex(/^[a-z0-9_-]+$/), modeSchema),
@@ -159,11 +145,21 @@ export class ConfigError extends Error {}
 
 export function parseConfig(raw: unknown): Config {
   const result = configSchema.safeParse(raw);
-  if (result.success) return result.data;
+  if (result.success) {
+    const auth = (raw as { auth?: Record<string, unknown> } | null)?.auth;
+    if (auth && ("session" in auth || "lockout" in auth)) console.warn("warning: auth.session and auth.lockout are no longer read; the built-in session and lockout defaults apply (see the README)");
+    return result.data;
+  }
   const lines = result.error.issues.map((i) => `  - ${i.path.length ? `${i.path.join(".")}: ` : ""}${i.message}`);
   throw new ConfigError(`invalid config:\n${lines.join("\n")}`);
 }
 
 export function loadConfig(path: string): Config {
   return parseConfig(JSON.parse(readFileSync(path, "utf8")));
+}
+
+/** Host names the service answers to (anything else gets 421, which blocks DNS rebinding). Undefined without an origin: then every host is accepted. */
+export function allowedHostsFor(auth: AuthConfig | undefined): string[] | undefined {
+  if (!auth?.origin) return undefined;
+  return [new URL(auth.origin).hostname.replace(/^\[|\]$/g, ""), "localhost", "127.0.0.1", "::1", ...auth.allowedHosts];
 }

@@ -129,6 +129,20 @@ describe("API tokens", () => {
     expect((await bearer(own, { method: "POST", url: "/api/mode/off" })).statusCode).toBe(403);
   });
 
+  it("allows 20 active tokens per person; revoking one makes room", async () => {
+    const ids: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const r = await create(root, { name: `t${i}`, scopes: ["ai-switch:read"] });
+      expect(r.statusCode, r.body).toBe(201);
+      ids.push(r.json().info.id);
+    }
+    const over = await create(root, { name: "one-too-many", scopes: ["ai-switch:read"] });
+    expect(over.statusCode).toBe(409);
+    expect(over.json().error).toMatch(/20 active tokens/);
+    expect((await req({ method: "DELETE", url: `/api/account/tokens/${ids[0]}`, cookie: root.cookie })).statusCode).toBe(200);
+    expect((await create(root, { name: "fits-now", scopes: ["ai-switch:read"] })).statusCode).toBe(201);
+  });
+
   it("expires, and can be revoked", async () => {
     const short = (await create(root, { name: "s", scopes: ["ai-switch:read"], days: 1 })).json();
     const live = (await create(root, { name: "l", scopes: ["ai-switch:read"] })).json();
