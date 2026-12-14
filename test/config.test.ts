@@ -42,6 +42,12 @@ describe("config", () => {
       expect(cfg.models?.presets).toMatchObject({ containerPrefix: "/models", keepBackups: 10 });
     });
 
+    it("accepts a download notify block and rejects bad variable names", () => {
+      const ok = parseConfig(withModels({ ...models, download: { notify: { label: "box", urlEnv: "MY_HOOK" } } }));
+      expect(ok.models?.download.notify).toEqual({ label: "box", urlEnv: "MY_HOOK", authEnv: "DOWNLOAD_WEBHOOK_AUTH" });
+      expect(() => parseConfig(withModels({ ...models, download: { notify: { urlEnv: "bad name" } } }))).toThrow();
+    });
+
     it("is optional", () => {
       expect(parseConfig(testConfig).models).toBeUndefined();
     });
