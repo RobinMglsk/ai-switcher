@@ -1,4 +1,4 @@
-import { confirmButton, el, field, fmtAgo, fmtTime, qrBox, secretBox } from "/ui.js";
+import { confirmButton, el, field, fmtAgo, fmtTime, makeAct, makeSay, qrBox, secretBox } from "/ui.js";
 import { createPasskey, passkeysSupported } from "/webauthn.js";
 import { recoveryCodesView } from "/auth.js";
 
@@ -9,10 +9,10 @@ export function createAccount({ ctx }) {
   const root = document.getElementById("account");
   let revealed = null; // a secret shown once (new token, recovery codes): survives re-renders until dismissed
 
-  const say = (msg, kind = "ok") => ctx.toast(msg, kind);
+  const say = makeSay(ctx);
   const section = (title, comment, ...children) => el("section", { class: "block" }, el("div", { class: "section-head" }, el("h2", {}, title), comment ? el("p", { class: "comment" }, comment) : ""), ...children);
   const row = (...children) => el("div", { class: "list-row" }, ...children);
-  const act = (fn) => async () => { try { await fn(); } catch (e) { if (e.message !== "auth" && e.message !== "cancelled") say(e.message, "error"); } };
+  const act = makeAct(say);
 
   async function load() {
     const [acct, tokens, apps] = await Promise.all([ctx.api("/api/account"), ctx.api("/api/account/tokens"), ctx.api("/api/account/authorizations")]);

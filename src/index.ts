@@ -5,7 +5,7 @@ import { buildApp, type AccountsSetup } from "./app.js";
 import { AuditLog } from "./auth/audit.js";
 import { loadOrCreateMasterKey } from "./auth/crypto.js";
 import { AuthDb } from "./auth/db.js";
-import { loadConfig } from "./config.js";
+import { allowedHostsFor, loadConfig } from "./config.js";
 import { SocketDockerClient } from "./docker.js";
 import { ModelService } from "./models/service.js";
 import { ServiceManager } from "./service.js";
@@ -34,8 +34,6 @@ if (config.auth) {
     masterKey: loadOrCreateMasterKey(join(a.dataDir, "secret.key"), () => db.holdsMasterKeySecrets()),
     origin: a.origin,
     issuer: a.issuer,
-    session: { idleMs: a.session.idleMinutes * 60_000, absoluteMs: a.session.absoluteDays * 24 * 3600_000, stepUpMs: a.session.stepUpMinutes * 60_000 },
-    lockout: { maxFailures: a.lockout.maxFailures, baseSeconds: a.lockout.baseSeconds, maxSeconds: a.lockout.maxMinutes * 60 },
     legacyToken: a.legacyToken,
     passkeys: a.origin && a.passkeys ? { rpId: a.rpId ?? new URL(a.origin).hostname, rpName: a.issuer, origin: a.origin } : undefined,
   };
@@ -50,7 +48,7 @@ if (config.auth?.tls) {
   if (daysLeft < 0) throw new Error(`the TLS certificate expired on ${cert.validTo}: make a new one with scripts/make-ca.sh`);
   if (daysLeft < 30) console.warn(`warning: the TLS certificate expires in ${daysLeft} days (${cert.validTo})`);
 }
-if (config.auth?.origin) allowedHosts = [new URL(config.auth.origin).hostname.replace(/^\[|\]$/g, ""), "localhost", "127.0.0.1", "::1", ...config.auth.allowedHosts];
+allowedHosts = allowedHostsFor(config.auth);
 
 const backup = accounts ? { db: accounts.db, keyPath: join(config.auth!.dataDir, "secret.key"), presetsFile: config.models?.presets?.file } : undefined;
 const app = buildApp({ manager, models, audit, accounts, backup, token, publicDir, logger: true, tls, allowedHosts });

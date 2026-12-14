@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseConfig } from "../src/config.js";
+import { allowedHostsFor, parseConfig } from "../src/config.js";
 import { testConfig } from "./helpers.js";
 
 describe("config", () => {
@@ -66,8 +66,6 @@ describe("config", () => {
       expect(parseConfig(testConfig).auth).toBeUndefined();
       expect(parseConfig({ ...testConfig, auth: {} }).auth).toEqual({
         dataDir: "/data", allowedHosts: [], issuer: "AI Switch", legacyToken: "auto", passkeys: true,
-        session: { idleMinutes: 480, absoluteDays: 7, stepUpMinutes: 10 },
-        lockout: { maxFailures: 5, baseSeconds: 30, maxMinutes: 15 },
       });
       expect(parseConfig({ ...testConfig, auth: { dataDir: "/var/lib/ai-switch" } }).auth?.dataDir).toBe("/var/lib/ai-switch");
     });
@@ -92,11 +90,26 @@ describe("config", () => {
       expect(parseConfig(origin("https://192.0.2.10:8765", { passkeys: false })).auth?.passkeys).toBe(false);
       expect(parseConfig(origin("http://192.0.2.10:8765", { passkeys: false })).auth?.origin).toBe("http://192.0.2.10:8765");
     });
-    it("bounds the session and lockout policy", () => {
-      for (const auth of [{ session: { idleMinutes: 1 } }, { session: { absoluteDays: 365 } }, { lockout: { maxFailures: 1 } }, { lockout: { maxFailures: 500 } }, { legacyToken: "maybe" }]) {
-        expect(() => parseConfig({ ...testConfig, auth }), JSON.stringify(auth)).toThrow();
-      }
-      expect(parseConfig({ ...testConfig, auth: { session: { idleMinutes: 60 }, legacyToken: "off" } }).auth).toMatchObject({ session: { idleMinutes: 60, absoluteDays: 7, stepUpMinutes: 10 }, legacyToken: "off" });
+    it("bounds legacyToken and ignores the removed session and lockout keys", () => {
+      expect(() => parseConfig({ ...testConfig, auth: { legacyToken: "maybe" } })).toThrow();
+      const auth = parseConfig({ ...testConfig, auth: { session: { idleMinutes: 60 }, lockout: { maxFailures: 9 }, legacyToken: "off" } }).auth;
+      expect(auth).toMatchObject({ legacyToken: "off" });
+      expect(auth).not.toHaveProperty("session");
+      expect(auth).not.toHaveProperty("lockout");
+    });
+  });
+
+  describe("allowedHostsFor", () => {
+    const auth = (o: object) => parseConfig({ ...testConfig, auth: o }).auth;
+    it("accepts every host without an origin", () => {
+      expect(allowedHostsFor(undefined)).toBeUndefined();
+      expect(allowedHostsFor(auth({}))).toBeUndefined();
+    });
+    it("is the origin's host, loopback and the extra names (lowercased)", () => {
+      expect(allowedHostsFor(auth({ origin: "https://ai.home.arpa:8765", allowedHosts: ["Box.Lan"] }))).toEqual(["ai.home.arpa", "localhost", "127.0.0.1", "::1", "box.lan"]);
+    });
+    it("strips the brackets of an IPv6 origin", () => {
+      expect(allowedHostsFor(auth({ origin: "http://[::1]:8765", passkeys: false }))?.[0]).toBe("::1");
     });
   });
 });

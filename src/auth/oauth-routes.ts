@@ -33,7 +33,7 @@ const authorizeFields = {
   state: z.string().max(512).optional(),
   resource: z.string().max(300).optional(),
 };
-const consentBody = z.object({ ...authorizeFields, chosen: z.array(z.string().max(40)).max(5).optional() }).strict();
+const consentBody = z.object({ ...authorizeFields, chosen: z.array(z.string().max(40)).max(5).optional() }); // extra authorize params are dropped, not rejected: clients may add their own
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 

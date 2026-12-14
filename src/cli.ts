@@ -13,6 +13,7 @@ import { isRole, ROLES } from "./auth/permissions.js";
 import type { Principal } from "./auth/principal.js";
 import { SessionStore } from "./auth/sessions.js";
 import { OAuthStore } from "./auth/oauth.js";
+import { PasskeyStore } from "./auth/passkeys.js";
 import { TokenStore } from "./auth/tokens.js";
 import { UserStore } from "./auth/users.js";
 import { createBackup } from "./backup.js";
@@ -120,7 +121,11 @@ export function run(argv: string[], configPath: string, out: (line: string) => v
         return 0;
       }
       case "list-users": {
-        for (const u of users.list()) out(`${u.username.padEnd(20)} ${u.role.padEnd(9)} ${u.disabled ? "disabled" : "active"}${u.hasPassword && u.hasTotp ? "" : "  (not enrolled)"}`);
+        const passkeys = new PasskeyStore(db);
+        for (const u of users.list()) {
+          const enrolled = (u.hasPassword && u.hasTotp) || passkeys.count(u.id) > 0; // a passkey alone is a complete way to sign in
+          out(`${u.username.padEnd(20)} ${u.role.padEnd(9)} ${u.disabled ? "disabled" : "active"}${enrolled ? "" : "  (not enrolled)"}`);
+        }
         if (users.count() === 0) out("(no users yet: run setup)");
         return 0;
       }

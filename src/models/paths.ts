@@ -45,7 +45,7 @@ export function hasExtension(name: string, extensions: readonly string[]): boole
 
 export const PART_SUFFIX = ".part";
 
-export const SPLIT_RE = /^(.*)-(\d{5})-of-(\d{5})(\.[A-Za-z0-9]+)$/;
+const SPLIT_RE = /^(.*)-(\d{5})-of-(\d{5})(\.[A-Za-z0-9]+)$/;
 export interface SplitName {
   prefix: string;
   index: number;

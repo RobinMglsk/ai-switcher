@@ -118,7 +118,7 @@ interface ChallengeRow {
   expires_at: number;
 }
 
-export const CHALLENGE_TTL_MS = 5 * 60_000;
+const CHALLENGE_TTL_MS = 5 * 60_000;
 
 /** Server-side, single-use challenges: the browser only ever holds an opaque id. */
 export class ChallengeStore {

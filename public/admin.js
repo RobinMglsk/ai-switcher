@@ -1,4 +1,4 @@
-import { confirmButton, el, field, fmtAgo, fmtTime, secretBox } from "/ui.js";
+import { confirmButton, el, field, fmtAgo, fmtTime, makeAct, makeSay, secretBox } from "/ui.js";
 
 const ROLES = ["viewer", "operator", "admin"];
 
@@ -6,8 +6,8 @@ const ROLES = ["viewer", "operator", "admin"];
 export function createUsers({ ctx }) {
   const root = document.getElementById("users");
   let shownLink = null;
-  const say = (msg, kind = "ok") => ctx.toast(msg, kind);
-  const act = (fn) => async () => { try { await fn(); } catch (e) { if (e.message !== "auth" && e.message !== "cancelled") say(e.message, "error"); } };
+  const say = makeSay(ctx);
+  const act = makeAct(say);
 
   async function load() {
     const data = await ctx.api("/api/users");
@@ -65,7 +65,7 @@ export function createAudit({ ctx }) {
   let head = null;
   let more = true;
   let verifyResult = null;
-  const say = (msg, kind = "ok") => ctx.toast(msg, kind);
+  const say = makeSay(ctx);
   const query = (extra = {}) => new URLSearchParams(Object.entries({ ...filters, ...extra }).filter(([, v]) => v)).toString();
 
   async function fetchPage(reset) {

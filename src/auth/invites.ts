@@ -38,7 +38,7 @@ const toInvite = (r: Row): Invite => ({
   expiresAt: r.expires_at, usedAt: r.used_at, pendingPasswordHash: r.pending_password_hash, pendingTotpEnc: r.pending_totp_enc,
 });
 
-export const DEFAULT_INVITE_TTL_MS = 24 * 3600_000;
+const DEFAULT_INVITE_TTL_MS = 24 * 3600_000;
 
 /** Single-use enrollment links. Only the hash of the link's token is stored. */
 export class InviteStore {

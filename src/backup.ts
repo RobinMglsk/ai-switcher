@@ -24,7 +24,7 @@ export interface BackupResult {
 const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 
 /** A consistent copy of a live WAL-mode database: VACUUM INTO reads one snapshot, so a plain file copy's torn pages cannot happen. */
-export function snapshotDatabase(db: AuthDb): Buffer {
+function snapshotDatabase(db: AuthDb): Buffer {
   const dir = mkdtempSync(join(tmpdir(), "aisw-backup-"));
   const copy = join(dir, "auth.db");
   try {

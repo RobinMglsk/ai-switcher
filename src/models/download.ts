@@ -21,9 +21,9 @@ export interface DownloadRequest {
 export type DownloadStatus = "queued" | "downloading" | "paused" | "done" | "error" | "cancelled";
 
 /** Written next to the .part file so a download survives a restart of ai-switch */
-export const META_SUFFIX = ".json";
-export const MIN_SPEED_LIMIT = 16 * 1024;
-export const MAX_SPEED_LIMIT = 10 * 1024 ** 3;
+const META_SUFFIX = ".json";
+const MIN_SPEED_LIMIT = 16 * 1024;
+const MAX_SPEED_LIMIT = 10 * 1024 ** 3;
 
 export type MoveTarget = "top" | "up" | "down" | "bottom";
 

@@ -50,7 +50,7 @@ const defaultProbe = async (url: string): Promise<boolean> => {
   }
 };
 
-export const MAX_LOG_LINES = 500;
+const MAX_LOG_LINES = 500;
 
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 

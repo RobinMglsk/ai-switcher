@@ -346,6 +346,38 @@ describe("OAuth for MCP", () => {
     expect((await post("/oauth/token", { grant_type: "authorization_code", client_id: id, code, redirect_uri: REDIRECT, code_verifier: VERIFIER })).statusCode).toBe(400);
   });
 
+  it("refuses to redeem a code while the person is disabled", async () => {
+    const id = await register();
+    const code = codeFrom((await consent(anna, id)).json().redirectTo);
+    const uid = db.get<{ id: number }>("SELECT id FROM users WHERE username = 'anna'")!.id;
+    await req({ method: "PUT", url: `/api/users/${uid}`, cookie: root.cookie, payload: { disabled: true } });
+    const r = await post("/oauth/token", { grant_type: "authorization_code", client_id: id, code, redirect_uri: REDIRECT, code_verifier: VERIFIER });
+    expect(r.statusCode).toBe(400);
+    expect(db.all("SELECT id FROM oauth_grants WHERE user_id = ?", uid)).toHaveLength(0);
+  });
+
+  it("caps registered clients at 200 and answers 429 after that", async () => {
+    const reg = () => req({ method: "POST", url: "/oauth/register", origin: null, payload: { client_name: "c", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" } });
+    // fill the table directly: the per-address registration limiter would stop 200 real calls from one test client
+    for (let i = 0; i < 199; i++) db.run("INSERT INTO oauth_clients (client_id, name, redirect_uris, created_at) VALUES (?, ?, ?, ?)", `c_fill${i}`, "fill", JSON.stringify([REDIRECT]), Date.now());
+    expect((await reg()).statusCode).toBe(201);
+    expect((await reg()).statusCode).toBe(429);
+  });
+
+  it("keeps at most 50 live authorizations per person: the oldest go first", async () => {
+    const id = await register();
+    const uid = db.get<{ id: number }>("SELECT id FROM users WHERE username = 'anna'")!.id;
+    for (let i = 0; i < 52; i++) {
+      advance(1000);
+      const c = await consent(anna, id);
+      expect(c.statusCode, c.body).toBe(200);
+      const t = await post("/oauth/token", { grant_type: "authorization_code", client_id: id, code: codeFrom(c.json().redirectTo), redirect_uri: REDIRECT, code_verifier: VERIFIER });
+      expect(t.statusCode, t.body).toBe(200);
+    }
+    const live = db.all<{ id: number }>("SELECT id FROM oauth_grants WHERE user_id = ? AND revoked_at IS NULL", uid);
+    expect(live).toHaveLength(50);
+  });
+
   it("ends when the person is disabled, even if they are enabled again", async () => {
     const t = await getTokens(anna);
     const uid = db.get<{ id: number }>("SELECT id FROM users WHERE username = 'anna'")!.id;
@@ -361,7 +393,7 @@ describe("OAuth for MCP", () => {
     const t = await getTokens();
     expect((await req({ method: "POST", url: "/api/oauth/consent", origin: null, headers: { authorization: `Bearer ${t.access_token}` }, payload: authQuery(id) })).statusCode).toBe(403);
     expect((await req({ method: "POST", url: "/api/oauth/consent", cookie: root.cookie, origin: "https://evil.example", payload: authQuery(id) })).statusCode).toBe(403);
-    expect((await consent(root, id, {}, { extra: 1 })).statusCode).toBe(400);
+    expect((await consent(root, id, {}, { extra: 1 })).statusCode).toBe(200); // unknown authorize params are dropped, not refused
   });
 
   it("rejects a repeated form field", async () => {

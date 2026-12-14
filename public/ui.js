@@ -1,7 +1,7 @@
 import { qrSvg } from "/qr.js";
 // Small DOM helpers shared by app.js and models.js. Everything is built with createElement/textContent, never innerHTML.
 export const GIB = 1024 ** 3;
-export const MIB = 1024 ** 2;
+const MIB = 1024 ** 2;
 
 export function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -95,3 +95,9 @@ export function qrBox(text) {
     return el("div", { class: "qr-box" }, qrSvg(text, { scale: 5, label: "QR code with the authenticator setup key" }), el("p", { class: "note" }, "Scan with an authenticator app, or copy the key."));
   } catch { return null; }
 }
+
+/** Shows a message as a toast; `ok` or `error`. */
+export const makeSay = (ctx) => (msg, kind = "ok") => ctx.toast(msg, kind);
+
+/** Wraps an action so a failure becomes an error toast; sign-in prompts and cancelled dialogs stay quiet. */
+export const makeAct = (say) => (fn) => async () => { try { await fn(); } catch (e) { if (e.message !== "auth" && e.message !== "cancelled") say(e.message, "error"); } };

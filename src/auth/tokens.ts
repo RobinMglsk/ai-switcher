@@ -8,10 +8,10 @@ import type { AuthProvider, AuthRequest, ProviderOutcome } from "./service.js";
 import { bearerFrom } from "./legacy.js";
 import type { UserStore } from "./users.js";
 
-export const TOKEN_PREFIX = "aisw_";
-export const DEFAULT_TOKEN_DAYS = 90;
+const TOKEN_PREFIX = "aisw_";
+const DEFAULT_TOKEN_DAYS = 90;
 export const MAX_TOKEN_DAYS = 365;
-export const MAX_TOKENS_PER_USER = 20;
+const MAX_TOKENS_PER_USER = 20;
 const TOUCH_EVERY_MS = 60_000;
 
 export interface TokenInfo {
@@ -54,7 +54,7 @@ const toInfo = (r: Row): TokenInfo => ({
 const SELECT = "SELECT t.*, u.username, u.role, u.disabled FROM api_tokens t JOIN users u ON u.id = t.user_id";
 
 /** `aisw_<id>_<secret>`: the id finds the row, only a hash of the secret is stored. */
-export function parseToken(token: string): { id: number; secret: string } | null {
+function parseToken(token: string): { id: number; secret: string } | null {
   const m = /^aisw_(\d{1,9})_([A-Za-z0-9_-]{43})$/.exec(token);
   return m ? { id: Number(m[1]), secret: m[2]! } : null;
 }

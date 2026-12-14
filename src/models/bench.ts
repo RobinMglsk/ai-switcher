@@ -3,13 +3,13 @@ import { dirname } from "node:path";
 import { AppError } from "../service.js";
 
 /** The same short prompt every time, so results of different quants and context sizes can be compared. */
-export const BENCH_PROMPT =
+const BENCH_PROMPT =
   "You are a lighthouse keeper on a remote island. Describe in detail, in plain prose, how you spend an ordinary day: " +
   "the early morning check of the lamp and the glass, the weather logs, repairs to the gallery railing, the supply boat " +
   "that comes once a week, and the long quiet evening before the light is lit. Keep a calm, observant tone.";
-export const BENCH_MAX_TOKENS = 128;
+const BENCH_MAX_TOKENS = 128;
 /** One discarded run first (it also loads the model), then these */
-export const BENCH_RUNS = 3;
+const BENCH_RUNS = 3;
 const KEEP_RESULTS = 10;
 
 export interface BenchRun {

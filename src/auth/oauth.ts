@@ -7,12 +7,12 @@ import { bearerFrom } from "./legacy.js";
 import { isScope, ROLE_PERMISSIONS, SCOPE_PERMISSIONS, SCOPES, type Role, type Scope } from "./permissions.js";
 import type { AuthProvider, AuthRequest, ProviderOutcome } from "./service.js";
 
-export const ACCESS_PREFIX = "aiswo_";
-export const REFRESH_PREFIX = "aiswr_";
-export const CODE_TTL_MS = 5 * 60_000;
-export const ACCESS_TTL_MS = 60 * 60_000;
-export const REFRESH_TTL_MS = 30 * 24 * 3600_000;
-export const DEFAULT_SCOPES: readonly Scope[] = ["ai-switch:read", "ai-switch:operate"];
+const ACCESS_PREFIX = "aiswo_";
+const REFRESH_PREFIX = "aiswr_";
+const CODE_TTL_MS = 5 * 60_000;
+const ACCESS_TTL_MS = 60 * 60_000;
+const REFRESH_TTL_MS = 30 * 24 * 3600_000;
+const DEFAULT_SCOPES: readonly Scope[] = ["ai-switch:read", "ai-switch:operate"];
 const MAX_CLIENTS = 200;
 const MAX_REDIRECTS = 5;
 const MAX_GRANTS_PER_USER = 50;
@@ -47,7 +47,7 @@ const DANGEROUS_SCHEMES = new Set(["javascript", "data", "file", "vbscript", "ab
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** https, http on loopback only (a local client such as Claude Code), or a private-use app scheme. */
-export function validRedirectUri(uri: string): URL | null {
+function validRedirectUri(uri: string): URL | null {
   if (uri.length > 512 || /[\u0000- \\]/.test(uri)) return null;
   let u: URL;
   try {
@@ -63,7 +63,7 @@ export function validRedirectUri(uri: string): URL | null {
 }
 
 /** Exact match, except that a loopback client may pick any port (RFC 8252, section 7.3). */
-export function redirectMatches(registered: readonly string[], given: string): boolean {
+function redirectMatches(registered: readonly string[], given: string): boolean {
   if (registered.includes(given)) return true;
   const g = validRedirectUri(given);
   if (!g || g.protocol !== "http:") return false;
@@ -76,7 +76,7 @@ export function redirectMatches(registered: readonly string[], given: string): b
 const pkceOk = (challenge: string) => /^[A-Za-z0-9_-]{43,128}$/.test(challenge);
 
 /** RFC 7636 S256: BASE64URL(SHA256(verifier)) must equal the stored challenge. */
-export const s256 = (verifier: string): string => createHash("sha256").update(verifier).digest("base64url");
+const s256 = (verifier: string): string => createHash("sha256").update(verifier).digest("base64url");
 
 export interface AuthorizeParams {
   clientId: string;
@@ -282,7 +282,7 @@ export function grantableScopes(role: Role): Scope[] {
   return SCOPES.filter((s) => SCOPE_PERMISSIONS[s].some((p) => allowed.has(p)));
 }
 
-export function parseScopes(raw: string | undefined | null): Scope[] {
+function parseScopes(raw: string | undefined | null): Scope[] {
   const list = raw && raw.trim() ? [...new Set(raw.trim().split(/\s+/))] : [...DEFAULT_SCOPES];
   for (const s of list) if (!isScope(s)) throw new OAuthError("invalid_scope", `unknown scope "${s.slice(0, 40)}"`);
   return list as Scope[];

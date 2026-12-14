@@ -15,16 +15,16 @@ type Line =
 const SECTION = /^\s*\[([^\]\r\n]+)\]\s*$/;
 const KV = /^\s*([^=\s;#\[][^=]*?)\s*=\s*(.*?)\s*$/;
 
-export const NAME_RE = /^(\*|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
-export const KEY_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
-export const MAX_VALUE_LENGTH = 1000;
+const NAME_RE = /^(\*|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
+const KEY_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
+const MAX_VALUE_LENGTH = 1000;
 
-export function validateName(name: string): void {
+function validateName(name: string): void {
   if (!NAME_RE.test(name)) throw new IniError(`invalid preset name "${name}" (letters, digits, . _ - and at most 64 characters)`);
 }
 
 /** `known` are keys already in the file: llama.cpp accepts more than we allow to create, and those must stay editable */
-export function validateEntries(entries: Record<string, string>, known: ReadonlySet<string> = new Set()): void {
+function validateEntries(entries: Record<string, string>, known: ReadonlySet<string> = new Set()): void {
   for (const [key, value] of Object.entries(entries)) {
     if (!KEY_RE.test(key) && !known.has(key)) throw new IniError(`invalid key "${key}" (lowercase letters, digits and - only)`);
     if (typeof value !== "string" || value.length === 0) throw new IniError(`key "${key}" needs a value (remove the key instead of leaving it empty)`);
