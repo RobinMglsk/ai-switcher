@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { allowedHostsFor, parseConfig } from "../src/config.js";
 import { testConfig } from "./helpers.js";
 
@@ -91,11 +91,14 @@ describe("config", () => {
       expect(parseConfig(origin("http://192.0.2.10:8765", { passkeys: false })).auth?.origin).toBe("http://192.0.2.10:8765");
     });
     it("bounds legacyToken and ignores the removed session and lockout keys", () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       expect(() => parseConfig({ ...testConfig, auth: { legacyToken: "maybe" } })).toThrow();
       const auth = parseConfig({ ...testConfig, auth: { session: { idleMinutes: 60 }, lockout: { maxFailures: 9 }, legacyToken: "off" } }).auth;
       expect(auth).toMatchObject({ legacyToken: "off" });
       expect(auth).not.toHaveProperty("session");
       expect(auth).not.toHaveProperty("lockout");
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("no longer read"));
+      warn.mockRestore();
     });
   });
 

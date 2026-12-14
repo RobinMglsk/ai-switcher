@@ -145,7 +145,11 @@ export class ConfigError extends Error {}
 
 export function parseConfig(raw: unknown): Config {
   const result = configSchema.safeParse(raw);
-  if (result.success) return result.data;
+  if (result.success) {
+    const auth = (raw as { auth?: Record<string, unknown> } | null)?.auth;
+    if (auth && ("session" in auth || "lockout" in auth)) console.warn("warning: auth.session and auth.lockout are no longer read; the built-in session and lockout defaults apply (see the README)");
+    return result.data;
+  }
   const lines = result.error.issues.map((i) => `  - ${i.path.length ? `${i.path.join(".")}: ` : ""}${i.message}`);
   throw new ConfigError(`invalid config:\n${lines.join("\n")}`);
 }
