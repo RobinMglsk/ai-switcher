@@ -6,6 +6,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { StatusHistory } from "../src/history.js";
 import { buildApp, type AccountsSetup } from "../src/app.js";
 import { AuditLog } from "../src/auth/audit.js";
 import { AuthDb } from "../src/auth/db.js";
@@ -295,6 +296,20 @@ if (process.env.DEMO_AUTH === "1") {
 }
 const keyPath = join(dataDir, "secret.key");
 if (accounts) writeFileSync(keyPath, accounts.masterKey.toString("base64url") + "\n", { mode: 0o600 });
-const app = buildApp({ manager, models, token, publicDir: "public", logger: false, audit, accounts, backup: accounts ? { db: accounts.db, keyPath, presetsFile: presetFile } : undefined });
+// a day of fake history so the chart has something to show: three mode changes and some wobble
+let fakeNow = Date.now() - 24 * 3_600_000;
+const history = new StatusHistory(() => manager.status(), 60_000, 24 * 3_600_000, () => fakeNow);
+const base = await manager.status();
+for (let i = 0; i < 1400; i++, fakeNow += 60_000) {
+  const phase = i < 500 ? 0 : i < 900 ? 1 : 2;
+  const GiB = 1024 ** 3;
+  history.add({ ...base, mode: base.modes[phase % base.modes.length]?.id ?? null, memory: {
+    ...base.memory,
+    ramAvailableBytes: (base.memory.ramTotalBytes ?? 0) - (phase === 1 ? 30 : 12) * GiB - Math.sin(i / 20) * 2 * GiB,
+    vramUsedBytes: (phase === 1 ? 20 : 2) * GiB, gttUsedBytes: (phase === 0 ? 38 : 4) * GiB + Math.cos(i / 30) * GiB,
+  } });
+}
+fakeNow = Date.now();
+const app = buildApp({ manager, history, models, token, publicDir: "public", logger: false, audit, accounts, backup: accounts ? { db: accounts.db, keyPath, presetsFile: presetFile } : undefined });
 await app.listen({ port, host: "127.0.0.1" });
 console.log(`demo server on http://127.0.0.1:${port}  token: ${token}`);

@@ -8,6 +8,7 @@ import { AuthDb } from "./auth/db.js";
 import { allowedHostsFor, loadConfig } from "./config.js";
 import { SocketDockerClient } from "./docker.js";
 import { ModelService } from "./models/service.js";
+import { StatusHistory } from "./history.js";
 import { ServiceManager } from "./service.js";
 import { LinuxSystemReader } from "./system.js";
 
@@ -19,6 +20,7 @@ const publicDir = process.env.AI_SWITCH_PUBLIC ?? "public";
 
 const config = loadConfig(configPath);
 const manager = new ServiceManager(config, new SocketDockerClient(process.env.DOCKER_SOCKET ?? "/var/run/docker.sock"), new LinuxSystemReader());
+const history = new StatusHistory(() => manager.status());
 const models = config.models ? new ModelService({ config: config.models, manager }) : undefined;
 
 let audit: AuditLog | undefined;
@@ -51,5 +53,6 @@ if (config.auth?.tls) {
 allowedHosts = allowedHostsFor(config.auth);
 
 const backup = accounts ? { db: accounts.db, keyPath: join(config.auth!.dataDir, "secret.key"), presetsFile: config.models?.presets?.file } : undefined;
-const app = buildApp({ manager, models, audit, accounts, backup, token, publicDir, logger: true, tls, allowedHosts });
+const app = buildApp({ manager, history, models, audit, accounts, backup, token, publicDir, logger: true, tls, allowedHosts });
 await app.listen({ port, host });
+history.start();

@@ -148,6 +148,20 @@ pre.logs { margin: 0; max-height: 300px; overflow: auto; white-space: pre-wrap; 
 .bar.high > span { background: var(--warning); }
 .bar.full > span { background: var(--danger); }
 
+/* ---- history chart ---- */
+.hist-svg { width: 100%; height: auto; display: block; background: var(--surface-3); border: 1px solid var(--border); }
+.hist-grid { stroke: var(--border); stroke-width: 1; }
+.hist-tick { fill: var(--muted); font: 400 10px var(--mono); }
+.hist-line { fill: none; stroke-width: 1.6; stroke-linejoin: round; }
+.ser-ram { stroke: var(--info); }
+.ser-vram { stroke: var(--warning); }
+.ser-gtt { stroke: var(--accent); }
+.hist-mode { stroke: var(--faint); stroke-width: 1; stroke-dasharray: 3 3; }
+.hist-modelabel { fill: var(--text); font: 500 10px var(--mono); }
+.hist-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; margin: 10px 0 4px; padding: 0; font: 400 .72rem var(--mono); color: var(--muted); }
+.hist-swatch { display: inline-block; width: 12px; height: 3px; margin-right: 6px; vertical-align: middle; }
+.hist-swatch.ser-ram { background: var(--info); } .hist-swatch.ser-vram { background: var(--warning); } .hist-swatch.ser-gtt { background: var(--accent); }
+
 /* ---- tabs ---- */
 .tabs { display: flex; gap: 0; margin-top: 24px; border-bottom: 1px solid var(--border-strong); }
 .tab {

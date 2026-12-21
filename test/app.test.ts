@@ -2,6 +2,7 @@ import { readdirSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import { FONT_FILES, buildApp, maskSecrets } from "../src/app.js";
 import { FailureLimiter } from "../src/auth/legacy.js";
+import { StatusHistory } from "../src/history.js";
 import { ServiceManager } from "../src/service.js";
 import { FakeDocker, fakeSystem, testConfig } from "./helpers.js";
 
@@ -14,7 +15,16 @@ let app: ReturnType<typeof buildApp>;
 beforeEach(() => {
   docker = new FakeDocker();
   const manager = new ServiceManager(testConfig, docker, fakeSystem, { probe: async () => true, sleep: async () => {} });
-  app = buildApp({ manager, token: TOKEN, publicDir: "public", limiter: new FailureLimiter(5, 60_000) });
+  app = buildApp({ manager, history: new StatusHistory(() => manager.status()), token: TOKEN, publicDir: "public", limiter: new FailureLimiter(5, 60_000) });
+});
+
+describe("history", () => {
+  it("needs a credential and returns the samples", async () => {
+    expect((await app.inject({ url: "/api/history" })).statusCode).toBe(401);
+    const r = await app.inject({ url: "/api/history", headers: auth });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ intervalMs: 60_000, samples: [], changes: [] });
+  });
 });
 
 describe("startup", () => {
