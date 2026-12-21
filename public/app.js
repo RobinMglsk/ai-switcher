@@ -1,4 +1,5 @@
 import { el, meter } from "/ui.js";
+import { renderHistory } from "/history.js";
 import { createModels } from "/models.js";
 import { createAuth, stepUpDialog } from "/auth.js";
 import { createAccount } from "/account.js";
@@ -292,6 +293,7 @@ async function refresh() {
   try {
     lastStatus = await api("/api/status");
     render(lastStatus);
+    refreshHistory();
     if (!probed) {
       probed = true;
       await probeModels();
@@ -300,6 +302,18 @@ async function refresh() {
     }
   } catch (e) {
     if (e.message !== "auth" && e.message !== "cancelled") say(`cannot reach the server: ${e.message}`, "error");
+  }
+}
+
+let lastHistory = 0;
+async function refreshHistory() {
+  if (Date.now() - lastHistory < 30_000) return;
+  lastHistory = Date.now();
+  try {
+    const h = await api("/api/history");
+    renderHistory($("history"), h, Object.fromEntries((lastStatus?.modes ?? []).map((m) => [m.id, m.label])));
+  } catch (e) {
+    if (e.message !== "auth" && e.message !== "cancelled") $("history").replaceChildren(el("p", { class: "comment" }, "history not available"));
   }
 }
 

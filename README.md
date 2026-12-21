@@ -48,6 +48,7 @@ Everything except `/`, its static assets, `/healthz` and the sign-in and OAuth e
 TOKEN=aisw_...; B=https://ai-switch.home.arpa:8765; H="Authorization: Bearer $TOKEN"   # add --cacert ca.crt to curl, see HTTPS below
 
 curl -H "$H" $B/api/status                               # containers, ready flags, active mode, RAM/VRAM
+curl -H "$H" $B/api/history                              # last 24 h of memory use + mode changes (1 sample/min, in memory, empty after a restart)
 curl -H "$H" -X POST "$B/api/mode/llama?wait=true"       # switch; wait=true blocks until ready (timeout=180 s default, max 600)
 curl -H "$H" -X POST $B/api/mode/comfy
 curl -H "$H" -X POST $B/api/mode/off

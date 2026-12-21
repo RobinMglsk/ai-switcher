@@ -24,12 +24,15 @@ import { AuthService, LegacyTokenProvider, type AuditDescriptor, type AuthProvid
 import { z } from "zod";
 import { createMcpServer } from "./mcp.js";
 import type { ModelService } from "./models/service.js";
+import type { StatusHistory } from "./history.js";
 import { AppError, type ContainerAction, type ServiceManager } from "./service.js";
 
 export interface AppOptions {
   manager: ServiceManager;
   /** Model downloads and llama.cpp presets. The /api/models routes only exist when this is set */
   models?: ModelService;
+  /** Samples of memory use and mode over the last day. GET /api/history only exists when this is set */
+  history?: StatusHistory;
   /** The legacy shared bearer token (an admin) */
   token: string;
   publicDir: string;
@@ -90,6 +93,7 @@ const STATIC: Record<string, { file: string; type: string; cache?: string }> = {
   "/account.js": { file: "account.js", type: "text/javascript; charset=utf-8" },
   "/admin.js": { file: "admin.js", type: "text/javascript; charset=utf-8" },
   "/webauthn.js": { file: "webauthn.js", type: "text/javascript; charset=utf-8" },
+  "/history.js": { file: "history.js", type: "text/javascript; charset=utf-8" },
   "/qr.js": { file: "qr.js", type: "text/javascript; charset=utf-8" },
   "/style.css": { file: "style.css", type: "text/css; charset=utf-8" },
   "/favicon.svg": { file: "favicon.svg", type: "image/svg+xml", cache: LONG_CACHE },
@@ -400,6 +404,10 @@ export function buildApp(opts: AppOptions): FastifyInstance {
 
   // ---- REST API
   app.get("/api/status", needs("status.read"), async () => manager.status());
+  if (opts.history) {
+    const history = opts.history;
+    app.get("/api/history", needs("status.read"), async () => history.view());
+  }
 
   app.post<{ Params: { mode: string }; Querystring: { wait?: string; timeout?: string } }>(
     "/api/mode/:mode",
