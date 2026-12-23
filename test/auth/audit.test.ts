@@ -218,11 +218,14 @@ describe("listing and filtering", () => {
     expect(log.list({ action: "'; DROP TABLE audit_events; --" })).toEqual([]);
     expect(log.head()).not.toBeNull();
   });
-  it("exports oldest first, filtered, within a maximum", () => {
-    const seen: number[] = [];
-    expect(log.each({ actor: "robin" }, (r) => seen.push(r.id))).toBe(2);
-    expect(seen).toEqual([1, 5]);
-    expect(log.each({}, () => undefined, 3)).toBe(3);
+  it("pages oldest first, filtered, up to a given id", async () => {
+    const ids = async (...args: Parameters<AuditLog["pages"]>) => {
+      const seen: number[] = [];
+      for await (const page of log.pages(...args)) seen.push(...page.map((r) => r.id));
+      return seen;
+    };
+    expect(await ids({ actor: "robin" })).toEqual([1, 5]);
+    expect(await ids({}, 3)).toEqual([1, 2, 3]);
   });
   it("reports the head and the count", () => {
     expect(log.head()).toMatchObject({ id: 5, count: 5 });

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { AuditLog } from "../../src/auth/audit.js";
 import { AuthDb } from "../../src/auth/db.js";
@@ -150,6 +150,34 @@ describe("denials and failed authentication", () => {
     expect(events().filter((e) => e.action === "access.denied")).toHaveLength(1);
   });
 
+  it("backs off while a client keeps failing, and says how many attempts it left out", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    app = make();
+    const stale = () => app.inject({ method: "GET", url: "/api/status", headers: { authorization: "Bearer stale-token" } });
+    // a day of one attempt every 10 s
+    for (let i = 0; i < 8640; i++) {
+      await stale();
+      vi.setSystemTime(Date.now() + 10_000);
+    }
+    const rows = events();
+    expect(rows.length).toBeGreaterThan(20);
+    expect(rows.length).toBeLessThan(40);
+    expect(rows[0]!.detail).not.toHaveProperty("repeats");
+    expect(rows.at(-1)!.detail).toMatchObject({ repeats: 359 });
+    // every attempt is accounted for, except the ones after the last row
+    const counted = rows.reduce((n, e) => n + 1 + Number(e.detail!.repeats ?? 0), 0);
+    expect(counted).toBeLessThanOrEqual(8640);
+    expect(counted).toBeGreaterThan(8640 - 360);
+
+    // an hour of silence starts over: the next failure and one 10 s later are both written
+    vi.setSystemTime(Date.now() + 3_600_000);
+    await stale();
+    vi.setSystemTime(Date.now() + 10_000);
+    await stale();
+    expect(events()).toHaveLength(rows.length + 2);
+    vi.useRealTimers();
+  }, 60_000);
+
   it("records the lockout", async () => {
     app = make({ limiter: new FailureLimiter(3) });
     for (let i = 0; i < 6; i++) await app.inject({ method: "GET", url: "/api/status", headers: { authorization: `Bearer guess-${i}` } });
@@ -159,7 +187,7 @@ describe("denials and failed authentication", () => {
 
 describe("resilience", () => {
   it("still completes the action when the audit log cannot be written", async () => {
-    const broken = { record: () => { throw new Error("disk full"); }, list: () => [], head: () => null, verify: () => ({ ok: true, count: 0, head: null }), each: () => 0 } as unknown as AuditLog;
+    const broken = { record: () => { throw new Error("disk full"); }, list: () => [], head: () => null, verify: () => ({ ok: true, count: 0, head: null }) } as unknown as AuditLog;
     app = make({ audit: broken });
     const res = await inject("POST", "/api/containers/llama/start", "operator");
     expect(res.statusCode).toBe(200);
@@ -168,7 +196,7 @@ describe("resilience", () => {
 
   it("turns /healthz unhealthy after three failed audit writes in a row, and healthy again after one that works", async () => {
     let broken = true;
-    const flaky = { record: (e: Parameters<AuditLog["record"]>[0]) => { if (broken) throw new Error("disk full"); return audit.record(e); }, list: () => [], head: () => null, verify: () => ({ ok: true, count: 0, head: null }), each: () => 0 } as unknown as AuditLog;
+    const flaky = { record: (e: Parameters<AuditLog["record"]>[0]) => { if (broken) throw new Error("disk full"); return audit.record(e); }, list: () => [], head: () => null, verify: () => ({ ok: true, count: 0, head: null }) } as unknown as AuditLog;
     app = make({ audit: flaky });
     expect((await app.inject({ url: "/healthz" })).statusCode).toBe(200);
     for (let i = 0; i < 2; i++) await inject("POST", "/api/containers/llama/start", "operator");
@@ -233,11 +261,39 @@ describe("audit endpoints", () => {
     expect(bad.problem.id).toBe(2);
   });
 
+  it("answer other requests while verifying and exporting a long log", async () => {
+    for (let i = 0; i < 3000; i++) audit.record({ actor: { kind: "system", id: null, name: "t" }, action: "filler", outcome: "allowed" });
+    for (const url of ["/api/audit/verify", "/api/audit/export?format=json", "/api/audit/export?format=csv"]) {
+      let done = false;
+      let turns = 0;
+      const count = (): void => { if (!done) { turns++; setImmediate(count); } };
+      setImmediate(count);
+      const res = await inject("GET", url, "admin");
+      done = true;
+      expect(res.statusCode, url).toBe(200);
+      expect(turns, url).toBeGreaterThanOrEqual(6); // 3000 events in pages of 500
+    }
+    const json = (await inject("GET", "/api/audit/export", "admin")).json();
+    expect(json.events).toHaveLength(json.head.count);
+  });
+
+  it("record an export that the client abandons halfway", async () => {
+    for (let i = 0; i < 5000; i++) audit.record({ actor: { kind: "system", id: null, name: "t" }, action: "filler", outcome: "allowed", detail: { pad: "x".repeat(250) } });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const port = (app.server.address() as AddressInfo).port;
+    const abort = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${port}/api/audit/export`, { headers: as("admin"), signal: abort.signal });
+    await res.body!.getReader().read();
+    abort.abort();
+    await vi.waitFor(() => expect(audit.list({ action: "audit.export" })).toEqual([expect.objectContaining({ outcome: "allowed", detail: expect.objectContaining({ aborted: true }) })]));
+  });
+
   it("export as JSON and CSV, and record the export itself", async () => {
     const json = await inject("GET", "/api/audit/export?format=json", "admin");
     expect(json.headers["content-type"]).toContain("application/json");
     expect(json.headers["content-disposition"]).toMatch(/attachment; filename="ai-switch-audit-\d{4}-\d{2}-\d{2}\.json"/);
     expect(json.json().events).toHaveLength(3);
+    expect(events().at(-1)!.detail).not.toHaveProperty("aborted");
     const csv = await inject("GET", "/api/audit/export?format=csv&action=container.", "admin");
     expect(csv.headers["content-type"]).toContain("text/csv");
     const lines = csv.body.trimEnd().split("\n");

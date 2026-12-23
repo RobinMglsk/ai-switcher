@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { AppError } from "../service.js";
 import type { AuditSink, RequestMeta } from "./accounts.js";
+import type { AuditInput } from "./audit.js";
 import { randomToken, safeEqual, sha256Hex } from "./crypto.js";
 import type { AuthDb } from "./db.js";
 import { bearerFrom } from "./legacy.js";
@@ -378,8 +379,13 @@ export class OAuthService {
     const str = (k: string) => (typeof form[k] === "string" ? (form[k] as string) : undefined);
     const clientId = str("client_id");
     if (!clientId || !this.o.store.client(clientId)) throw new OAuthError("invalid_client", "unknown client_id", 401);
-    const record = (action: string, grant: Grant | undefined, detail: Record<string, unknown> = {}) =>
-      this.o.audit.record({ actor: { kind: "oauth", id: grant ? String(grant.userId) : null, name: grant?.clientName ?? null }, ...meta, action, target: grant?.clientName ?? clientId, outcome: action.endsWith("_failed") || action === "oauth.reuse_detected" ? "denied" : "allowed", detail: { clientId, ...detail } });
+    const record = (action: string, grant: Grant | undefined, detail: Record<string, unknown> = {}) => {
+      const denied = action.endsWith("_failed") || action === "oauth.reuse_detected";
+      const event: AuditInput = { actor: { kind: "oauth", id: grant ? String(grant.userId) : null, name: grant?.clientName ?? null }, ...meta, action, target: grant?.clientName ?? clientId, outcome: denied ? "denied" : "allowed", detail: { clientId, ...detail } };
+      // a client that keeps retrying a dead code or refresh token must not fill the log
+      if (denied) this.o.audit.throttled(`${meta.ip}|${action}|${clientId}|${grant?.id}|${String(detail.reason)}`, event);
+      else this.o.audit.record(event);
+    };
     const grantType = str("grant_type");
     if (grantType === "authorization_code") {
       const code = str("code"), verifier = str("code_verifier"), redirectUri = str("redirect_uri");

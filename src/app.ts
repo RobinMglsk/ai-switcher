@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { AccountService } from "./auth/accounts.js";
 import { createBackup, type BackupSources } from "./backup.js";
-import { AuditLog, csvHeader, csvRow, type AuditFilter, type AuditInput, type AuditOutcome } from "./auth/audit.js";
+import { AuditLog, createThrottle, csvHeader, csvRow, type AuditFilter, type AuditInput, type AuditOutcome } from "./auth/audit.js";
 import { cookieName } from "./auth/cookies.js";
 import type { ScryptParams } from "./auth/crypto.js";
 import type { AuthDb } from "./auth/db.js";
@@ -249,7 +250,6 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   // ---- audit plumbing: a failure to write the log is reported loudly but never turns a done action into an error
   const audit = opts.audit;
   const anonymous = { kind: "anonymous", id: null, name: null };
-  const lastSeen = new Map<string, number>();
   const meta = (req: FastifyRequest) => ({ ip: req.ip, userAgent: req.headers["user-agent"], requestId: String(req.id) });
   let auditFailures = 0; // in a row: /healthz turns unhealthy at 3, so a full or read-only disk is noticed
   const record = (input: AuditInput): void => {
@@ -262,14 +262,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
       app.log.error({ err: e, action: input.action, failuresInARow: auditFailures }, "AUDIT WRITE FAILED: the action went ahead without an audit record");
     }
   };
-  /** Failures and denials come from anyone, so they are logged at most once per key per 10 seconds. */
-  const recordThrottled = (key: string, input: AuditInput): void => {
-    const now = Date.now();
-    if (now - (lastSeen.get(key) ?? 0) < 10_000) return;
-    lastSeen.set(key, now);
-    if (lastSeen.size > 2000) for (const [k, t] of lastSeen) if (now - t > 10_000) lastSeen.delete(k);
-    record(input);
-  };
+  const recordThrottled = createThrottle(record);
 
   // ---- accounts: users, sessions, invites; the session provider is tried before the legacy token
   const acc = opts.accounts;
@@ -349,7 +342,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     if (!result.ok) {
       if (cfg.optionalAuth && result.status === 401) return; // anonymous is fine here
       const action = result.status === 429 ? "auth.blocked" : "auth.failed";
-      recordThrottled(`${req.ip}|${action}`, { actor: anonymous, ...meta(req), action, outcome: "denied", detail: { reason: result.reason, path: path } });
+      recordThrottled(`${req.ip}|${action}|${result.reason}`, { actor: anonymous, ...meta(req), action, outcome: "denied", detail: { reason: result.reason, path: path } });
       for (const [k, v] of Object.entries(result.headers)) reply.header(k, v);
       // RFC 9728: tell an MCP client where to learn how to sign in
       if (path === "/mcp" && result.status === 401 && oauthRoutes) reply.header("www-authenticate", `Bearer resource_metadata="${oauthRoutes.service.issuer}/.well-known/oauth-protected-resource"`);
@@ -385,19 +378,19 @@ export function buildApp(opts: AppOptions): FastifyInstance {
       req.auditInfo = null;
     }
   });
-  app.addHook("onResponse", async (req: FastifyRequest, reply: FastifyReply) => {
+  const recordRequest = (req: FastifyRequest, status: number, extra: Record<string, unknown> = {}): void => {
     const info = req.auditInfo;
     if (!info || !req.principal) return;
-    const status = reply.statusCode;
     record({
       actor: actorOf(req.principal),
       ...meta(req),
       action: info.action,
       target: info.target ?? null,
       outcome: status < 400 ? "allowed" : status === 401 || status === 403 ? "denied" : "error",
-      detail: { ...info.detail, status },
+      detail: { ...info.detail, ...extra, status },
     });
-  });
+  };
+  app.addHook("onResponse", async (req: FastifyRequest, reply: FastifyReply) => recordRequest(req, reply.statusCode));
 
   if (accountRoutes) registerAccountRoutes(app, accountRoutes);
   if (oauthRoutes) registerOAuthRoutes(app, oauthRoutes);
@@ -508,7 +501,7 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   // ---- audit log (only when configured)
   if (audit) {
     app.get("/api/audit", needs("audit.read"), async (req) => ({ events: audit.list(auditFilter(queryOf(req))), head: audit.head() }));
-    app.get("/api/audit/verify", needs("audit.read"), async (req) => audit.verify({ expectedHead: queryOf(req).head || undefined }));
+    app.get("/api/audit/verify", needs("audit.read"), async (req) => audit.verifyYielding({ expectedHead: queryOf(req).head || undefined }));
     app.get(
       "/api/audit/export",
       needs("audit.read", (req) => ({ action: "audit.export", detail: { format: queryOf(req).format ?? "json", filter: keysOf(Object.fromEntries(Object.entries(queryOf(req)).filter(([, v]) => v))) } })),
@@ -518,14 +511,30 @@ export function buildApp(opts: AppOptions): FastifyInstance {
         if (format !== "json" && format !== "csv") throw new AppError("format must be json or csv", 400);
         const filter = auditFilter(q);
         const stamp = new Date().toISOString().slice(0, 10);
-        if (format === "csv") {
-          let out = csvHeader();
-          audit.each(filter, (r) => { out += csvRow(r); });
-          return reply.header("content-disposition", `attachment; filename="ai-switch-audit-${stamp}.csv"`).type("text/csv; charset=utf-8").send(out);
+        // streamed page by page; the head is taken first so that the export ends exactly there
+        const head = audit.head();
+        const pages = audit.pages(filter, head?.id ?? 0);
+        async function* csv() {
+          yield csvHeader();
+          for await (const page of pages) yield page.map(csvRow).join("");
         }
-        const events: unknown[] = [];
-        audit.each(filter, (r) => { events.push(r); });
-        return reply.header("content-disposition", `attachment; filename="ai-switch-audit-${stamp}.json"`).type("application/json").send(JSON.stringify({ exportedAt: new Date().toISOString(), head: audit.head(), events }, null, 1));
+        async function* json() {
+          yield `{"exportedAt":${JSON.stringify(new Date().toISOString())},"head":${JSON.stringify(head)},"events":[`;
+          let separator = "\n";
+          for await (const page of pages) {
+            yield separator + page.map((r) => JSON.stringify(r)).join(",\n");
+            separator = ",\n";
+          }
+          yield "\n]}\n";
+        }
+        // onResponse does not run when the client hangs up mid-download, and what it already got must still be on record
+        let finished = false;
+        reply.raw.once("finish", () => { finished = true; });
+        reply.raw.once("close", () => { if (!finished) recordRequest(req, reply.statusCode, { aborted: true }); });
+        return reply
+          .header("content-disposition", `attachment; filename="ai-switch-audit-${stamp}.${format}"`)
+          .type(format === "csv" ? "text/csv; charset=utf-8" : "application/json; charset=utf-8")
+          .send(Readable.from(format === "csv" ? csv() : json(), { objectMode: false }));
       },
     );
   }

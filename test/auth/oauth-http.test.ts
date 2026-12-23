@@ -407,5 +407,6 @@ describe("OAuth for MCP", () => {
     let last = 0;
     for (let i = 0; i < 12; i++) last = (await post("/oauth/token", { grant_type: "authorization_code", client_id: id, code: "A".repeat(43), redirect_uri: REDIRECT, code_verifier: VERIFIER })).statusCode;
     expect(last).toBe(429);
+    expect(audit.list({ action: "oauth.token_failed" })).toHaveLength(1); // one row, not one per attempt
   });
 });
