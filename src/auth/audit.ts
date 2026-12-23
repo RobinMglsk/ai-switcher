@@ -61,6 +61,11 @@ export interface VerifyResult {
 
 export const GENESIS = "0".repeat(64);
 const MAX_LIMIT = 500;
+const PAGE = 500;
+const THROTTLE_MIN_MS = 10_000;
+const THROTTLE_MAX_MS = 3_600_000;
+const THROTTLE_KEYS = 2000;
+const nextTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 const SECRET_KEY = /pass(word)?|secret|token|otp|totp|credential|authorization|cookie|private|code|key(?!s$)|signature/i;
 /** Numbers and flags under these names are ids and yes/no facts, not secrets, though the names look like it. */
 const PLAIN_KEYS = new Set(["tokenId", "recoveryCode"]);
@@ -192,21 +197,30 @@ export class AuditLog {
     return this.db.all<Row & Record<string, never>>(`SELECT * FROM audit_events ${sql} ORDER BY id DESC LIMIT ${limit}`, ...params).map((r) => toRecord(r as unknown as Row));
   }
 
-  /** Oldest first, in pages, for exports. */
-  each(filter: AuditFilter, visit: (r: AuditRecord) => void, max = 100_000): number {
+  /**
+   * Oldest first, one page at a time, up to the id `upTo`. SQLite here is synchronous, so the event loop gets a turn
+   * between pages: a long log must not stall the service while it is exported (or verified, see verifyYielding).
+   */
+  async *pages(filter: AuditFilter = {}, upTo = this.lastId()): AsyncGenerator<AuditRecord[]> {
+    for (const rows of this.rowPages(filter, upTo)) {
+      yield rows.map(toRecord);
+      await nextTurn();
+    }
+  }
+
+  private lastId(): number {
+    return this.db.get<{ id: number }>("SELECT id FROM audit_events ORDER BY id DESC LIMIT 1")?.id ?? 0;
+  }
+
+  private *rowPages(filter: AuditFilter, upTo: number): Generator<Row[]> {
     const { sql, params } = this.where({ ...filter, before: undefined, limit: undefined });
+    const clause = `${sql ? `${sql} AND` : "WHERE"} id > ? AND id <= ?`;
     let after = 0;
-    let n = 0;
     for (;;) {
-      const clause = sql ? `${sql} AND id > ?` : "WHERE id > ?";
-      const rows = this.db.all<Row & Record<string, never>>(`SELECT * FROM audit_events ${clause} ORDER BY id ASC LIMIT 500`, ...params, after);
-      if (rows.length === 0) return n;
-      for (const r of rows) {
-        if (n >= max) return n;
-        visit(toRecord(r as unknown as Row));
-        after = (r as unknown as Row).id;
-        n++;
-      }
+      const rows = this.db.all<Row & Record<string, never>>(`SELECT * FROM audit_events ${clause} ORDER BY id ASC LIMIT ${PAGE}`, ...params, after, upTo) as unknown as Row[];
+      if (rows.length === 0) return;
+      yield rows;
+      after = rows[rows.length - 1]!.id;
     }
   }
 
@@ -216,23 +230,39 @@ export class AuditLog {
     return { ...last, count: Number(this.db.get<{ c: number }>("SELECT COUNT(*) AS c FROM audit_events")?.c ?? 0) };
   }
 
-  /** Recomputes the whole chain. Pass the head hash you saved earlier to also detect truncated history. */
+  /** Recomputes the whole chain in one go, for the CLI. Pass a head hash you saved earlier to also detect truncated history. */
   verify(opts: { expectedHead?: string } = {}): VerifyResult {
+    const steps = this.verifySteps(opts);
+    for (;;) {
+      const step = steps.next();
+      if (step.done) return step.value;
+    }
+  }
+
+  /** The same check for the running service: other requests are answered between pages. */
+  async verifyYielding(opts: { expectedHead?: string } = {}): Promise<VerifyResult> {
+    const steps = this.verifySteps(opts);
+    for (;;) {
+      const step = steps.next();
+      if (step.done) return step.value;
+      await nextTurn();
+    }
+  }
+
+  /** Stops after each page. Events written after the start are left for the next run, so it always ends. */
+  private *verifySteps(opts: { expectedHead?: string }): Generator<void, VerifyResult> {
     let prev = GENESIS;
     let count = 0;
     let lastId: number | null = null;
-    let after = 0;
-    for (;;) {
-      const rows = this.db.all<Row & Record<string, never>>("SELECT * FROM audit_events WHERE id > ? ORDER BY id ASC LIMIT 1000", after) as unknown as Row[];
-      if (rows.length === 0) break;
+    for (const rows of this.rowPages({}, this.lastId())) {
       for (const r of rows) {
         if (r.prev_hash !== prev) return { ok: false, count, head: null, problem: { id: r.id, reason: "the chain is broken here: an event before this one was changed, removed or reordered" } };
         if (chainHash(prev, r) !== r.hash) return { ok: false, count, head: null, problem: { id: r.id, reason: "this event does not match its hash: it was edited" } };
         prev = r.hash;
         lastId = r.id;
-        after = r.id;
         count++;
       }
+      yield;
     }
     const head = count === 0 ? null : prev;
     if (opts.expectedHead !== undefined && opts.expectedHead !== (head ?? GENESIS)) {
@@ -240,6 +270,31 @@ export class AuditLog {
     }
     return { ok: true, count, head };
   }
+}
+
+/**
+ * For failures and denials, which anyone can trigger: one event per key, then a pause that doubles from 10 seconds to an
+ * hour for as long as the attempts keep coming. The next event says how many were left out (`repeats`). An hour without
+ * any attempt starts over. So a client stuck on a stale token adds about 24 events a day, not thousands.
+ */
+export function createThrottle(write: (input: AuditInput) => void, now: () => number = Date.now): (key: string, input: AuditInput) => void {
+  const keys = new Map<string, { tried: number; wrote: number; wait: number; repeats: number }>();
+  return (key, input) => {
+    const t = now();
+    const k = keys.get(key) ?? { tried: t, wrote: -Infinity, wait: 0, repeats: 0 };
+    if (t - k.tried >= THROTTLE_MAX_MS) Object.assign(k, { wrote: -Infinity, wait: 0 });
+    k.tried = t;
+    // insertion order is the eviction order: the key that was quiet longest goes first
+    keys.delete(key);
+    keys.set(key, k);
+    if (keys.size > THROTTLE_KEYS) keys.delete(keys.keys().next().value!);
+    if (t - k.wrote < k.wait) {
+      k.repeats++;
+      return;
+    }
+    write(k.repeats ? { ...input, detail: { ...input.detail, repeats: k.repeats } } : input);
+    Object.assign(k, { wrote: t, wait: k.wait ? Math.min(k.wait * 2, THROTTLE_MAX_MS) : THROTTLE_MIN_MS, repeats: 0 });
+  };
 }
 
 const CSV_COLUMNS = ["id", "time", "actor_kind", "actor_id", "actor_name", "ip", "action", "target", "outcome", "detail", "request_id", "hash"] as const;

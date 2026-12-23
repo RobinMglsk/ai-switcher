@@ -101,7 +101,7 @@ Everything is built into the service (SQLite in `/data`, no external identity pr
 
 ### Audit log
 
-Every sign-in, failure, denial and change is written to an append-only, **hash-chained** table (each row holds the hash of the one before it, and the database refuses updates and deletes). **Audit** in the UI filters it, exports JSON or CSV, and **Verify the chain** recomputes it. To catch a rewrite of the whole chain, note the latest hash somewhere else and compare later: `dist/cli.js audit-verify --head <hash>`. Secrets (passwords, codes, tokens) are never logged.
+Every sign-in, failure, denial and change is written to an append-only, **hash-chained** table (each row holds the hash of the one before it, and the database refuses updates and deletes). **Audit** in the UI filters it, exports JSON or CSV, and **Verify the chain** recomputes it. Repeated failures from the same source are logged at growing intervals, from 10 seconds up to an hour, and the next entry says how many attempts were left out (`repeats`). To catch a rewrite of the whole chain, note the latest hash somewhere else and compare later: `dist/cli.js audit-verify --head <hash>`. Secrets (passwords, codes, tokens) are never logged.
 
 ### API tokens
 

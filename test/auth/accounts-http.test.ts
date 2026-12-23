@@ -512,6 +512,12 @@ describe("what the audit log learns", () => {
     expect(failed).toMatchObject({ actor: { kind: "anonymous" }, ip: "127.0.0.1", userAgent: "vitest", detail: { reason: "bad_credentials", username: "robin" } });
   });
 
+  it("logs guesses at a real account even while made-up names from the same address are being held back", async () => {
+    await enroll({ purpose: "setup", username: "robin", role: "admin" });
+    for (const username of ["nobody1", "nobody2", "robin", "robin"]) await req({ method: "POST", url: "/auth/password", payload: { username, password: "my-wrong-password-123" } });
+    expect(audit.list({ action: "auth.login_failed" }).map((e) => e.detail!.username).reverse()).toEqual(["nobody1", "robin"]);
+  });
+
   it("verifies as an intact chain after all of it", async () => {
     const root = await enroll({ purpose: "setup", username: "robin", role: "admin" });
     await req({ method: "POST", url: "/api/users/invite", cookie: root.cookie, payload: { username: "carl", role: "viewer" } });

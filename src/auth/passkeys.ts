@@ -241,7 +241,7 @@ export class PasskeyService {
   }
 
   private fail(meta: RequestMeta, reason: string, who?: string): never {
-    this.o.audit.throttled(`${meta.ip}|auth.passkey_failed`, { actor: { kind: "anonymous", id: null, name: null }, ...meta, action: "auth.passkey_failed", target: who ?? null, outcome: "denied", detail: { reason } });
+    this.o.audit.throttled(`${meta.ip}|auth.passkey_failed|${who ?? ""}`, { actor: { kind: "anonymous", id: null, name: null }, ...meta, action: "auth.passkey_failed", target: who ?? null, outcome: "denied", detail: { reason } });
     throw new AppError(FAILED, 401);
   }
 
