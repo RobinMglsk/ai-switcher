@@ -164,7 +164,8 @@ export class AccountService {
       const r = this.o.users.recordFailure(row.id);
       if (r.lockedUntil > this.now()) locked = r;
     }
-    this.o.audit.throttled(`${meta.ip}|auth.login_failed`, { actor: { kind: "anonymous", id: null, name: null }, ...meta, action: "auth.login_failed", outcome: "denied", detail: { reason, username: shown } });
+    // keyed per existing account (not per typed name, which anyone can vary): guesses at one account do not hide guesses at another
+    this.o.audit.throttled(`${meta.ip}|auth.login_failed|${row?.id ?? ""}`, { actor: { kind: "anonymous", id: null, name: null }, ...meta, action: "auth.login_failed", outcome: "denied", detail: { reason, username: shown } });
     if (locked) {
       this.o.audit.record({ actor: { kind: "anonymous", id: null, name: null }, ...meta, action: "auth.locked", target: row!.username, outcome: "denied", detail: { failures: locked.failedCount, seconds: Math.round((locked.lockedUntil - this.now()) / 1000) } });
     }
